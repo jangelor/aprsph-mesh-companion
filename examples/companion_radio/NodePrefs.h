@@ -150,6 +150,12 @@ private:
   };
   RepeatPrefs repeat;
 
+public:
+  uint8_t adhoc_relay_remember = 0;
+  uint8_t adhoc_relay_last = 0;
+private:
+
+
   class CompanionPrefs : public ConfigSerializer {
     NodePrefs* _parent;
   protected:
@@ -199,6 +205,8 @@ protected:
     def("radio", radio);
     def("gps", gps);
     def("repeat", repeat);
+    def("adhoc_remember", adhoc_relay_remember);
+    def("adhoc_last", adhoc_relay_last);
     def("comp", companion);
     def("custom", custom);
 #ifdef ENABLE_WIFI_INTERFACE

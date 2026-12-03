@@ -288,6 +288,93 @@ uint8_t MyMesh::getExtraAckTransmitCount() const {
   return _prefs.multi_acks;
 }
 
+// FAKETEC_UI_V053_RELAY_ECHO: passive confirmation that some radio forwarded
+// this specific ciphertext packet. No custom ACK traffic or repeater firmware.
+// MeshCore's packet hash excludes the evolving route path. A match with a
+// nonempty path can therefore identify a returning repeater/relay transmission.
+void MyMesh::updateChannelRelayStatus(uint8_t state) {
+  channel_relay_state = state;
+  channel_relay_status_ms = millis();
+  if (_listener) _listener->onChannelRelayStatus(state);
+}
+
+bool MyMesh::sendGroupMessageWatched(uint32_t timestamp, mesh::GroupChannel& channel,
+                                     const char* sender, const char* text, int text_len) {
+  // Follow BaseChatMesh::sendGroupMessage's wire payload exactly. Only
+  // channel messages sent from the on-device Quick Msg UI are watched.
+  if (!sender || !text || text_len < 0) return false;
+  size_t name_len = strlen(sender);
+  if (name_len + 2 > MAX_TEXT_LEN) return false;
+  size_t prefix_len = name_len + 2;
+  if ((size_t)text_len > MAX_TEXT_LEN - prefix_len)
+    text_len = MAX_TEXT_LEN - prefix_len;
+
+  uint8_t data[5 + MAX_TEXT_LEN + 32];
+  memcpy(data, &timestamp, 4);
+  data[4] = 0; // TXT_TYPE_PLAIN
+  memcpy(&data[5], sender, name_len);
+  data[5 + name_len] = ':';
+  data[6 + name_len] = ' ';
+  memcpy(&data[5 + prefix_len], text, text_len);
+
+  mesh::Packet* pkt = createGroupDatagram(PAYLOAD_TYPE_GRP_TXT, channel,
+                                         data, 5 + prefix_len + text_len);
+  if (!pkt) return false;
+  pkt->calculatePacketHash(channel_relay_hash);
+  uint8_t key[32]={};static_assert(sizeof(channel.secret)<=sizeof(key),"group secret length");memcpy(key,channel.secret,sizeof(channel.secret));
+  if(group_v056.enabled && outbox_v056.enabled) group_v056.add(findChannelIdx(channel),key,data,5+prefix_len+text_len,channel_relay_hash,_ms->getMillis());
+  const uint32_t now=_ms->getMillis();
+  if(!outbox_v056.gated||OutboxV056::reached(now+15000u,outbox_v056.notBefore))outbox_v056.gate(now,15000u);
+  channel_relay_started_ms = millis();
+  updateChannelRelayStatus(CHANNEL_RELAY_QUEUED);
+  sendFloodScoped(channel, pkt);
+  return true;
+}
+
+void MyMesh::logTx(mesh::Packet* packet, int len) {
+  if(packet->getPayloadType()==PAYLOAD_TYPE_GRP_TXT){uint8_t h[MAX_HASH_SIZE];packet->calculatePacketHash(h);group_v056.tx(h,true,_ms->getMillis());}
+  // Called when radio reports that an outbound transmission completed.
+  if (channel_relay_state != CHANNEL_RELAY_QUEUED ||
+      packet->getPayloadType() != PAYLOAD_TYPE_GRP_TXT) return;
+  uint8_t h[MAX_HASH_SIZE];
+  packet->calculatePacketHash(h);
+  if (memcmp(h, channel_relay_hash, MAX_HASH_SIZE) != 0) return;
+  channel_relay_started_ms = millis();
+  updateChannelRelayStatus(CHANNEL_RELAY_LISTENING);
+}
+
+void MyMesh::logTxFail(mesh::Packet* packet, int len) {
+  if(packet->getPayloadType()==PAYLOAD_TYPE_GRP_TXT){uint8_t h[MAX_HASH_SIZE];packet->calculatePacketHash(h);group_v056.tx(h,false,_ms->getMillis());}
+  if (channel_relay_state != CHANNEL_RELAY_QUEUED ||
+      packet->getPayloadType() != PAYLOAD_TYPE_GRP_TXT) return;
+  uint8_t h[MAX_HASH_SIZE];
+  packet->calculatePacketHash(h);
+  if (memcmp(h, channel_relay_hash, MAX_HASH_SIZE) == 0)
+    updateChannelRelayStatus(CHANNEL_RELAY_TX_FAILED);
+}
+
+void MyMesh::logRx(mesh::Packet* packet, int len, float score) {
+  if(group_v056.count()&&packet->isRouteFlood()&&packet->getPayloadType()==PAYLOAD_TYPE_GRP_TXT&&packet->getPathHashCount()){
+    uint8_t h[MAX_HASH_SIZE];packet->calculatePacketHash(h);
+    // First check hashes, then classify the forwarding path (avoid scans for unrelated traffic).
+    bool match=false;for(const auto& i:group_v056.items)if(i.used)for(unsigned j=0;j<i.hashes;j++)if((i.txmask&(1u<<j))&&!memcmp(i.hash[j],h,MAX_HASH_SIZE))match=true;
+    if(match&&group_v056.echo(h,groupPathEvidenceV056(packet)))updateChannelRelayStatus(CHANNEL_RELAY_SEEN);
+  }
+  // Dispatcher calls logRx BEFORE Mesh::onRecvPacket and duplicate filtering.
+  // The original TX is marked seen by Mesh::sendFlood, so the ordinary
+  // channel receive callback cannot observe its relayed echo reliably.
+  if (channel_relay_state != CHANNEL_RELAY_LISTENING ||
+      (uint32_t)(millis() - channel_relay_started_ms) > 60000UL ||
+      !packet->isRouteFlood() ||
+      packet->getPayloadType() != PAYLOAD_TYPE_GRP_TXT ||
+      packet->getPathHashCount() == 0) return;
+  uint8_t h[MAX_HASH_SIZE];
+  packet->calculatePacketHash(h);
+  if (memcmp(h, channel_relay_hash, MAX_HASH_SIZE) == 0 &&
+      (!group_v056.enabled || group_v056.any || groupPathEvidenceV056(packet)==Alpha3PathEvidence::REPEATER))
+    updateChannelRelayStatus(CHANNEL_RELAY_SEEN);
+}
+
 void MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {
   if (_serial->isConnected() && len + 3 <= MAX_FRAME_SIZE) {
     int i = 0;
@@ -356,6 +443,7 @@ void MyMesh::onContactsFull() {
 }
 
 void MyMesh::onDiscoveredContact(ContactInfo &contact, bool is_new, uint8_t path_len, const uint8_t* path) {
+  outbox_v056.activity(contact.id.pub_key, _ms->getMillis());
   if (_serial->isConnected()) {
     if (is_new) {
       writeContactRespFrame(PUSH_CODE_NEW_ADVERT, contact);
@@ -407,6 +495,7 @@ int MyMesh::getRecentlyHeard(AdvertPath dest[], int max_num) {
 }
 
 void MyMesh::onContactPathUpdated(const ContactInfo &contact) {
+  outbox_v056.activity(contact.id.pub_key, _ms->getMillis());
   out_frame[0] = PUSH_CODE_PATH_UPDATED;
   memcpy(&out_frame[1], contact.id.pub_key, PUB_KEY_SIZE);
   _serial->writeFrame(out_frame, 1 + PUB_KEY_SIZE); // NOTE: app may not be connected
@@ -415,6 +504,30 @@ void MyMesh::onContactPathUpdated(const ContactInfo &contact) {
 }
 
 ContactInfo*  MyMesh::processAck(const uint8_t *data) {
+  uint32_t token=0; memcpy(&token,data,4);
+  auto item=outbox_v056.ack(token);
+  if (item) {
+    ContactInfo* from=lookupContactByPubKey(item->key,PUB_KEY_SIZE);
+    if (from && from->type==ADV_TYPE_CHAT) {
+      uint32_t appToken=item->appAck;
+      uint32_t trip=_ms->getMillis()-item->born;
+      // Remove matching stock-table entries only for this contact.
+      for(int j=0;j<EXPECTED_ACK_TABLE_SIZE;j++) {
+        if(expected_ack_table[j].contact != from) continue;
+        for(unsigned k=0;k<item->nacks;k++) if(expected_ack_table[j].ack==item->acks[k]) expected_ack_table[j].ack=0;
+      }
+      bool delayed=item->retries>0;
+      outbox_v056.complete(*item,_ms->getMillis(),getRTCClock()->getCurrentTime());
+      if (_serial && _serial->isConnected()) {
+        out_frame[0]=PUSH_CODE_SEND_CONFIRMED;
+        memcpy(&out_frame[1],&appToken,4); memcpy(&out_frame[5],&trip,4);
+        _serial->writeFrame(out_frame,9);
+      }
+      if (_listener) { _listener->onACKRecv(token); if(appToken!=token) _listener->onACKRecv(appToken); if(delayed)_listener->onOutboxDelayedAck(); }
+      return from;
+    }
+  }
+
   if (_listener) {
     uint32_t ack_crc;
     memcpy(&ack_crc, data, 4);
@@ -484,8 +597,55 @@ bool MyMesh::filterRecvFloodPacket(mesh::Packet* packet) {
   return false;
 }
 
+
+// FAKETEC_RELAY_PERSIST_V055
+
+bool MyMesh::setAdHocRelayEnabled(bool enabled) {
+  if (isAdHocRelayRemembered()) {
+    uint8_t next = enabled ? 1 : 0;
+
+    if (_prefs.adhoc_relay_last != next) {
+      uint8_t old = _prefs.adhoc_relay_last;
+      _prefs.adhoc_relay_last = next;
+
+      if (!_store->savePrefs(_prefs)) {
+        _prefs.adhoc_relay_last = old;
+        return false;
+      }
+    }
+  }
+
+  _ad_hoc_relay_enabled = enabled;
+  return true;
+}
+
+bool MyMesh::setAdHocRelayRemember(bool enabled) {
+  uint8_t old_policy = _prefs.adhoc_relay_remember;
+  uint8_t old_state = _prefs.adhoc_relay_last;
+
+  uint8_t next_policy = enabled ? 1 : 0;
+  uint8_t next_state =
+      enabled && _ad_hoc_relay_enabled ? 1 : 0;
+
+  if (old_policy == next_policy &&
+      old_state == next_state) {
+    return true;
+  }
+
+  _prefs.adhoc_relay_remember = next_policy;
+  _prefs.adhoc_relay_last = next_state;
+
+  if (!_store->savePrefs(_prefs)) {
+    _prefs.adhoc_relay_remember = old_policy;
+    _prefs.adhoc_relay_last = old_state;
+    return false;
+  }
+
+  return true;
+}
+
 bool MyMesh::allowPacketForward(const mesh::Packet* packet) {
-  return _prefs.isRepeatEn();
+  return _ad_hoc_relay_enabled || _prefs.isRepeatEn();
 }
 
 void MyMesh::sendFloodScoped(const TransportKey& scope, mesh::Packet* pkt, uint32_t delay_millis) {
@@ -526,6 +686,7 @@ void MyMesh::sendFloodScoped(const mesh::GroupChannel& channel, mesh::Packet* pk
 
 void MyMesh::onMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t sender_timestamp,
                            const char *text) {
+  outbox_v056.activity(from.id.pub_key, _ms->getMillis());
   markConnectionActive(from); // in case this is from a server, and we have a connection
   queueMessage(from, TXT_TYPE_PLAIN, pkt, sender_timestamp, NULL, 0, text);
 }
@@ -539,6 +700,24 @@ void MyMesh::onCLICommandRecv(const ContactInfo &from, mesh::Packet *pkt, uint32
                                const char *text, char* reply) {
   markConnectionActive(from); // in case this is from a server, and we have a connection
   if (from.isRemoteCLIAllowed()) {
+
+    const char* cmd = text;
+    while (*cmd == ' ') cmd++;
+
+    if (strlen(cmd) > 4 && cmd[2] == '|') {
+      cmd += 3;
+    }
+
+    if (strncmp(cmd, "get relay", 9) == 0 ||
+        strncmp(cmd, "set relay", 9) == 0) {
+      strcpy(reply, "Error: local CLI only");
+      return;
+    }
+
+    const char* obcmd=text;
+    while (*obcmd==' ') ++obcmd;
+    if(strlen(obcmd)>4 && obcmd[2]=='|') obcmd+=3;
+    if(strncmp(obcmd,"outbox",6)==0) { strcpy(reply,"Error: local CLI only"); return; }
     if (!handleCommand(text, sender_timestamp, reply)) {
       strcat(reply, "Unknown command");   // reply may have cmd prefix from 'text'
     }
@@ -978,6 +1157,11 @@ void MyMesh::begin() {
 
   // load persisted prefs
   _store->loadPrefs(_prefs);
+
+  _ad_hoc_relay_enabled =
+      _prefs.adhoc_relay_remember == 1 &&
+      _prefs.adhoc_relay_last == 1;
+
   sensors.node_lat = _prefs.node_lat;
   sensors.node_lon = _prefs.node_lon;
 
@@ -2086,6 +2270,95 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
     command += 3;
   }
 
+
+  if (strcmp(command, "get relay") == 0 ||
+      strcmp(command, "get relay.boot") == 0 ||
+      strncmp(command, "set relay ", 10) == 0 ||
+      strncmp(command, "set relay.boot ", 15) == 0) {
+
+    if (sender_timestamp != 0) {
+      strcpy(reply, "Error: local CLI only");
+      return true;
+    }
+
+    bool ok = true;
+
+    if (strcmp(command, "set relay on") == 0) {
+      ok = setAdHocRelayEnabled(true);
+
+    } else if (strcmp(command, "set relay off") == 0) {
+      ok = setAdHocRelayEnabled(false);
+
+    } else if (strcmp(command, "set relay.boot last") == 0) {
+      ok = setAdHocRelayRemember(true);
+
+    } else if (strcmp(command, "set relay.boot off") == 0) {
+      ok = setAdHocRelayRemember(false);
+
+    } else if (strcmp(command, "get relay") != 0 &&
+               strcmp(command, "get relay.boot") != 0) {
+
+      strcpy(reply, "Usage: relay on/off; relay.boot off/last");
+      return true;
+    }
+
+    if (!ok) {
+      strcpy(reply, "Error: preference save failed");
+      return true;
+    }
+
+    sprintf(reply, "> relay %s; boot %s; off-grid %s",
+        isAdHocRelayEnabled() ? "ON" : "OFF",
+        isAdHocRelayRemembered() ? "LAST" : "OFF",
+        _prefs.isRepeatEn() ? "ON" : "OFF");
+
+    return true;
+  }
+
+  if (strncmp(command,"outbox",6)==0 && (command[6]==0 || command[6]==' ')) {
+    if(sender_timestamp!=0) { strcpy(reply,"Error: local CLI only"); return true; }
+    const char* arg=command+6; while(*arg==' ') ++arg;
+    uint32_t now=_ms->getMillis();
+    if(!strncmp(arg,"group",5)&&(arg[5]==0||arg[5]==' '))return handleGroupOutboxV056(arg+5,reply,now);
+    if(!strcmp(arg,"pause")) outbox_v056.paused=true;
+    else if(!strcmp(arg,"resume")) outbox_v056.paused=false;
+    else if(!strcmp(arg,"off")) outbox_v056.enabled=false;
+    else if(!strcmp(arg,"on")) outbox_v056.enabled=true;
+    else if(!strcmp(arg,"clear confirm")) {for(auto &x:outbox_v056.items)x.used=false;}
+    else if(!strcmp(arg,"list")) {
+      unsigned pos=0; reply[0]=0;
+      for(auto &x:outbox_v056.items) if(x.used && pos<100) {
+        ContactInfo* ct=lookupContactByPubKey(x.key,PUB_KEY_SIZE);
+        int n=snprintf(reply+pos,130-pos,"#%u %.12s %u/%u; ",(unsigned)x.id,ct?ct->name:"?",(unsigned)x.retries,(unsigned)OutboxV056::LIMIT);
+        if(n>0 && (unsigned)n<130-pos) pos+=n; else break;
+      }
+      if(!pos) strcpy(reply,"No pending messages"); return true;
+    } else if(!strcmp(arg,"retry all")) {unsigned n=outboxRetryAll();snprintf(reply,130,"%u scheduled (paced)%s",n,outbox_v056.paused?"; PAUSED":!outbox_v056.enabled?"; OFF":"");return true;}
+    else if(!strcmp(arg,"history")) {
+      unsigned pos=0;reply[0]=0;
+      for(unsigned n=0;n<outbox_v056.historyCount;n++) {auto r=outbox_v056.receipt(n);int l=snprintf(reply+pos,130-pos,"#%u %.9s ACK %lus; ",(unsigned)r->id,outboxName(r->key),(unsigned long)(r->delayMs/1000));if(l<0||(unsigned)l>=130-pos)break;pos+=l;}
+      if(!pos)strcpy(reply,"No recent ACKs");return true;
+    } else if(!strncmp(arg,"receipt ",8)) {
+      char* end=nullptr;unsigned long index=strtoul(arg+8,&end,10);auto r=(!*end&&end!=arg+8&&index>0&&index<=outbox_v056.historyCount)?outbox_v056.receipt(index-1):nullptr;
+      if(!r)strcpy(reply,"receipt 1 = newest ACK");else snprintf(reply,130,"#%u %.12s sent %lu ACK %lu delay %lus retries %u",(unsigned)r->id,outboxName(r->key),(unsigned long)r->timestamp,(unsigned long)r->ackEpoch,(unsigned long)(r->delayMs/1000),(unsigned)r->retries);return true;
+    } else if(!strncmp(arg,"heartbeat",9)&&(arg[9]==0||arg[9]==' ')) {
+      const char* v=arg+9;while(*v==' ')++v;
+      if(!strcmp(v,"off"))outbox_v056.setHeartbeat(0,now);
+      else if(*v) {char* end=nullptr;unsigned long sec=strtoul(v,&end,10);if(end==v||*end||sec<300||sec>3600){strcpy(reply,"heartbeat off or 300..3600 seconds");return true;}outbox_v056.setHeartbeat(sec,now);}
+      snprintf(reply,130,"Heartbeat %lus; local only; queued %lu; RAM",(unsigned long)(outbox_v056.heartbeatMs/1000),(unsigned long)outbox_v056.heartbeatSent);return true;
+    }
+    else if(!strncmp(arg,"retry ",6)||!strncmp(arg,"flood ",6)||!strncmp(arg,"cancel ",7)||!strncmp(arg,"show ",5)) {
+      bool cancel=!strncmp(arg,"cancel ",7), show=!strncmp(arg,"show ",5), flood=!strncmp(arg,"flood ",6);
+      const char* number=arg+(cancel?7:show?5:6); char* end=nullptr; unsigned long id=strtoul(number,&end,10);
+      auto x=(end!=number && !*end && id>0 && id<=65535)?outbox_v056.find((uint16_t)id):nullptr;
+      if(!x) {strcpy(reply,"Unknown outbox ID");return true;}
+      if(show) {snprintf(reply,130,"#%u %.12s age %lus retry %u %s next %lus sent %lu heard %ld",(unsigned)x->id,outboxName(x->key),(unsigned long)((now-x->born)/1000),(unsigned)x->retries,outboxState(*x),(unsigned long)((outboxWait(*x)+999)/1000),(unsigned long)x->timestamp,x->heard?(long)((now-x->heardAt)/1000):-1L);return true;}
+      if(cancel) {x->used=false;strcpy(reply,"Cancelled local retries");return true;}
+      strcpy(reply,outbox_v056.request(x->id,flood,now)?"Scheduled (paced)":"Retry limit reached");return true;
+    } else if(*arg && strcmp(arg,"status")) {strcpy(reply,"outbox list/show/retry/flood/cancel/history/receipt/heartbeat/pause/resume/on/off/clear confirm");return true;}
+    snprintf(reply,130,"Outbox %s%s RAM %d/%d; ACK %lu expired %lu full %lu",outbox_v056.enabled?"ON":"OFF",outbox_v056.paused?" PAUSED":"",outbox_v056.count(),OutboxV056::CAP,(unsigned long)outbox_v056.delivered,(unsigned long)outbox_v056.expired,(unsigned long)outbox_v056.full);return true;
+  }
+
   if (_prefs.getRadioPrefs()->handleCommand(command, sender_timestamp, reply)) {  // is radio CLI command?
     if (_prefs.getRadioPrefs()->isDirty()) { savePrefs(); }
     return true;
@@ -2412,8 +2685,105 @@ void MyMesh::checkSerialInterface() {
   }
 }
 
+// FAKETEC_OUTBOX_V056
+// FAKETEC_OUTBOX_ALPHA2
+// FAKETEC_OUTBOX_ALPHA3
+int MyMesh::sendMessage(const ContactInfo& recipient, uint32_t timestamp, uint8_t attempt, const char* text, uint32_t& expected_ack, uint32_t& est_timeout) {
+  int result = BaseChatMesh::sendMessage(recipient,timestamp,attempt,text,expected_ack,est_timeout);
+  if (result != MSG_SEND_FAILED) {
+    if (recipient.type == ADV_TYPE_CHAT && attempt < 248 && strlen(text) <= MAX_TEXT_LEN-2)
+      outbox_v056.sent(recipient.id.pub_key,timestamp,attempt,text,expected_ack,est_timeout,_ms->getMillis());
+    else outbox_v056.gate(_ms->getMillis(),est_timeout+15000u);
+  }
+  return result;
+}
+
+uint8_t MyMesh::groupPathEvidenceV056(const mesh::Packet* pkt){
+  Alpha3PathEvidence evidence;
+  unsigned width=pkt->getPathHashSize(),count=pkt->getPathHashCount();
+  if(!width||width>3)return Alpha3PathEvidence::UNKNOWN;
+  for(unsigned hop=0;hop<count;hop++){
+    const uint8_t* prefix=pkt->path+hop*width;
+    unsigned matches=self_id.isHashMatch(prefix,width)?1:0;bool rpt=false,comp=matches!=0;
+    ContactInfo ct;auto it=startContactsIterator();while(it.hasNext(this,ct)){
+      if(!ct.type||!ct.id.isHashMatch(prefix,width))continue;
+      if(ct.id.matches(self_id))continue;
+      ++matches;rpt|=ct.type==ADV_TYPE_REPEATER;comp|=ct.type==ADV_TYPE_CHAT;
+    }
+    evidence.hop(matches,rpt,comp);
+  }
+  return evidence.result();
+}
+void MyMesh::serviceGroupV056(uint32_t now){
+  auto i=group_v056.ready(now);if(!i)return;
+  ChannelDetails ch;uint8_t key[32]={};
+  if(!getChannel(i->channel,ch)){i->used=false;return;}
+  static_assert(sizeof(ch.channel.secret)<=sizeof(key),"group secret length");memcpy(key,ch.channel.secret,sizeof(ch.channel.secret));
+  if(memcmp(key,i->key,32)){i->used=false;return;} // channel removed or rekeyed; never transmit to changed channel
+  uint8_t data[5+MAX_TEXT_LEN];memcpy(data,i->data,i->len);data[4]=(i->attempt+1)&3;
+  auto pkt=createGroupDatagram(PAYLOAD_TYPE_GRP_TXT,ch.channel,data,i->len);
+  if(!pkt){i->due=now+30000u;outbox_v056.gate(now,15000u);return;}
+  uint8_t h[MAX_HASH_SIZE];pkt->calculatePacketHash(h);++i->attempt;group_v056.allocated(*i,h,now);
+  outbox_v056.gate(now,30000u);sendFloodScoped(ch.channel,pkt);
+}
+bool MyMesh::handleGroupOutboxV056(const char* arg,char* reply,uint32_t now){
+  while(*arg==' ')++arg;
+  if(!strcmp(arg,"on"))group_v056.enabled=true;
+  else if(!strcmp(arg,"off"))group_v056.enabled=false;
+  else if(!strcmp(arg,"confirm repeater"))group_v056.any=false;
+  else if(!strcmp(arg,"confirm any"))group_v056.any=true;
+  else if(!strcmp(arg,"clear confirm")){for(auto& i:group_v056.items)i.used=false;}
+  else if(!strcmp(arg,"list")){unsigned pos=0;reply[0]=0;for(auto& i:group_v056.items)if(i.used&&pos<90){int n=snprintf(reply+pos,130-pos,"G%u ch%d R%u %s; ",(unsigned)i.id,i.channel,(unsigned)i.attempt,group_v056.state(i,now));if(n<0||(unsigned)n>=130-pos)break;pos+=n;}if(!pos)strcpy(reply,"No pending groups");return true;}
+  else if(!strcmp(arg,"retry all")){unsigned n=0;for(auto& i:group_v056.items)if(i.used&&group_v056.request(i,now))++n;snprintf(reply,130,"%u group retries scheduled (paced)",n);return true;}
+  else if(!strncmp(arg,"show ",5)||!strncmp(arg,"retry ",6)||!strncmp(arg,"cancel ",7)){
+    bool show=!strncmp(arg,"show ",5),cancel=!strncmp(arg,"cancel ",7);const char* num=arg+(show?5:cancel?7:6);if(*num=='G'||*num=='g')++num;char* end=nullptr;unsigned long id=strtoul(num,&end,10);auto i=(end!=num&&!*end&&id>0&&id<=65535)?group_v056.find((uint16_t)id):nullptr;
+    if(!i){strcpy(reply,"Unknown group ID");return true;}if(cancel){i->used=false;strcpy(reply,"Group retry cancelled");return true;}
+    if(show){uint32_t wait=Alpha3Groups<MAX_HASH_SIZE,5+MAX_TEXT_LEN>::reached(now,i->due)?0:i->due-now;snprintf(reply,130,"G%u ch%d retry %u/3 %s age %lus next %lus",(unsigned)i->id,i->channel,(unsigned)i->attempt,group_v056.state(*i,now),(unsigned long)((now-i->born)/1000),(unsigned long)(wait/1000));return true;}
+    strcpy(reply,group_v056.request(*i,now)?"Group retry scheduled (paced)":"Queued or retry limit");return true;
+  } else if(*arg&&strcmp(arg,"status")){strcpy(reply,"group on/off/list/show/retry/cancel/confirm repeater|any/clear confirm");return true;}
+  snprintf(reply,130,"Group %s %s %u/3 echo %lu expiry %lu full %lu RAM",group_v056.enabled?"ON":"OFF",group_v056.any?"ANY":"RPT",group_v056.count(),(unsigned long)group_v056.confirmed,(unsigned long)group_v056.expired,(unsigned long)group_v056.full);return true;
+}
+
+void MyMesh::serviceOutboxV056() {
+  uint32_t now = _ms->getMillis();
+  outbox_v056.maintain(now);
+  group_v056.maintain(now);
+  if (_cli_rescue || _mgr->getOutboundTotal() > 0) return;
+  auto item = outbox_v056.ready(now);
+  if (!item) {
+    group_v056.maintain(now);
+    if(outbox_v056.enabled&&!outbox_v056.paused&&(!outbox_v056.gated||OutboxV056::reached(now,outbox_v056.notBefore))&&group_v056.ready(now)){serviceGroupV056(now);return;}
+    // Optional local presence. Do not spend airtime while a retry is ready.
+    if (outbox_v056.heartbeatReady(now)) {
+      bool ok=advert(); // existing native zero-hop self advertisement
+      uint32_t jitter=((uint32_t)self_id.pub_key[0]*257u+outbox_v056.heartbeatSent*7919u)%60000u;
+      outbox_v056.heartbeatResult(ok,now,jitter);
+    }
+    return;
+  }
+  ContactInfo* contact = lookupContactByPubKey(item->key, PUB_KEY_SIZE);
+  if (!contact || contact->type != ADV_TYPE_CHAT || item->attempt >= 254) {
+    outbox_v056.retryResult(*item,false,0,0,now); return;
+  }
+  ContactInfo route = *contact;
+  // After two unconfirmed background retries, try the native scoped flood route.
+  if (item->flood || item->retries == 2) route.out_path_len = OUT_PATH_UNKNOWN;
+  uint32_t ack=0, timeout=0;
+  int rc=BaseChatMesh::sendMessage(route,item->timestamp,item->attempt+1,item->text,ack,timeout);
+  outbox_v056.retryResult(*item,rc != MSG_SEND_FAILED,ack,timeout,now);
+}
+
 void MyMesh::loop() {
   BaseChatMesh::loop();
+  serviceOutboxV056();
+  // Distinguish a missing echo from a failed or still-queued transmission.
+  if (channel_relay_state == CHANNEL_RELAY_LISTENING &&
+      (uint32_t)(millis() - channel_relay_started_ms) >= 60000UL) {
+    updateChannelRelayStatus(CHANNEL_RELAY_UNCONFIRMED);
+  } else if (channel_relay_state == CHANNEL_RELAY_QUEUED &&
+             (uint32_t)(millis() - channel_relay_started_ms) >= 300000UL) {
+    updateChannelRelayStatus(CHANNEL_RELAY_QUEUE_STALE);
+  }
 
   if (_cli_rescue) {
     checkCLIRescueCmd();
@@ -2433,7 +2803,7 @@ void MyMesh::loop() {
   }
 }
 
-bool MyMesh::advert() {
+bool MyMesh::advert(bool flood) {
   mesh::Packet* pkt;
   if (_prefs.advert_loc_policy == ADVERT_LOC_NONE) {
     pkt = createSelfAdvert(_prefs.node_name);
@@ -2441,7 +2811,11 @@ bool MyMesh::advert() {
     pkt = createSelfAdvert(_prefs.node_name, sensors.node_lat, sensors.node_lon);
   }
   if (pkt) {
-    sendZeroHop(pkt);
+    if(flood){
+      TransportKey default_scope;
+      memcpy(&default_scope.key,_prefs.default_scope_key,sizeof(default_scope.key));
+      sendFloodScoped(default_scope,pkt,0);
+    }else sendZeroHop(pkt);
     return true;
   } else {
     return false;

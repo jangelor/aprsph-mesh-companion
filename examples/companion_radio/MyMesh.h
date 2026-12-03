@@ -87,8 +87,27 @@ struct AdvertPath {
   uint8_t path[MAX_PATH_SIZE];
 };
 
+#include "OutboxV056.h"
+#include "Alpha3Logic.h"
 class MyMesh : public BaseChatMesh, public DataStoreHost {
+  OutboxV056 outbox_v056;
+  Alpha3Groups<MAX_HASH_SIZE,5+MAX_TEXT_LEN> group_v056;
+  void serviceGroupV056(uint32_t now);
+  uint8_t groupPathEvidenceV056(const mesh::Packet* pkt);
+  bool handleGroupOutboxV056(const char* arg,char* reply,uint32_t now);
+  void serviceOutboxV056();
 public:
+  // FAKETEC_UI_V053_RELAY_ECHO: a received matching retransmission, not an ACK.
+  enum ChannelRelayStatus : uint8_t {
+    CHANNEL_RELAY_NONE = 0,
+    CHANNEL_RELAY_QUEUED = 1,
+    CHANNEL_RELAY_LISTENING = 2,
+    CHANNEL_RELAY_SEEN = 3,
+    CHANNEL_RELAY_UNCONFIRMED = 4,
+    CHANNEL_RELAY_TX_FAILED = 5,
+    CHANNEL_RELAY_QUEUE_STALE = 6
+  };
+
   class Listener {
     public:
       virtual void onMessageRecv(mesh::Packet *pkt, const ContactInfo &from, uint8_t txt_type, uint32_t sender_timestamp, const char* text) = 0;
@@ -99,6 +118,8 @@ public:
       virtual void onChannelDataRecv(mesh::Packet *pkt, const mesh::GroupChannel &channel, uint16_t data_type,
                                      const uint8_t *data, size_t data_len) { }
       virtual void onACKRecv(uint32_t ack_crc) { }
+      virtual void onOutboxDelayedAck() { }
+      virtual void onChannelRelayStatus(uint8_t status) { }
       virtual uint8_t onUnhandledRequest(const ContactInfo &contact, uint32_t sender_timestamp, const uint8_t *data,
                                          uint8_t len, uint8_t *reply) { return 0; /* unknown request type */ }
       virtual bool onUnhandledResponse(const ContactInfo &from, uint32_t tag, const uint8_t* data, uint8_t len) { return false; /* not handled */ }
@@ -120,11 +141,52 @@ public:
   void setBLEPin(uint32_t active_pin);
 
   void loop();
+  int sendMessage(const ContactInfo& recipient, uint32_t timestamp, uint8_t attempt, const char* text, uint32_t& expected_ack, uint32_t& est_timeout);
+  int outboxCount() const { return outbox_v056.count(); }
+  unsigned groupOutboxCount() const {return group_v056.count();}
+  bool groupOutboxEnabled() const {return group_v056.enabled;}
+  bool groupOutboxAny() const {return group_v056.any;}
+  void setGroupOutboxEnabled(bool on){group_v056.enabled=on;}
+  void setGroupOutboxAny(bool any){group_v056.any=any;}
+  using GroupItemV056=Alpha3Groups<MAX_HASH_SIZE,5+MAX_TEXT_LEN>::Item;
+  const GroupItemV056* getGroupOutboxSlot(unsigned n) const {return n<3&&group_v056.items[n].used?&group_v056.items[n]:nullptr;}
+  bool groupOutboxRequest(uint16_t id){auto i=group_v056.find(id);return i&&group_v056.request(*i,_ms->getMillis());}
+  bool groupOutboxCancel(uint16_t id){auto i=group_v056.find(id);if(!i)return false;i->used=false;return true;}
+  const char* groupOutboxState(const GroupItemV056& i) const {return group_v056.state(i,_ms->getMillis());}
+  unsigned groupOutboxConfirmed() const {return group_v056.confirmed;}
+  bool sendGroupMessage(uint32_t ts,mesh::GroupChannel& ch,const char* sender,const char* text,int len){return sendGroupMessageWatched(ts,ch,sender,text,len);}
+  bool outboxPaused() const { return outbox_v056.paused; }
+  bool outboxEnabled() const { return outbox_v056.enabled; }
+  void outboxPause(bool p) { outbox_v056.paused=p; }
+  const OutboxV056::Item* getOutboxSlot(unsigned slot) const { return slot<OutboxV056::CAP && outbox_v056.items[slot].used ? &outbox_v056.items[slot] : nullptr; }
+  const OutboxV056::Receipt* getOutboxReceipt(unsigned i) const {return outbox_v056.receipt(i);}
+  unsigned outboxHistoryCount() const {return outbox_v056.historyCount;}
+  uint32_t outboxNow() const {return _ms->getMillis();}
+  uint32_t outboxWait(const OutboxV056::Item& i) const {return outbox_v056.waitMs(i,_ms->getMillis());}
+  const char* outboxState(const OutboxV056::Item& i) const {return outbox_v056.state(i,_ms->getMillis(),_mgr->getOutboundTotal()>0);}
+  const char* outboxName(const uint8_t* key) {auto c=lookupContactByPubKey(key,PUB_KEY_SIZE);return c?c->name:"Unknown";}
+  bool outboxRequest(uint16_t id,bool flood) {return outbox_v056.request(id,flood,_ms->getMillis());}
+  unsigned outboxRetryAll() {unsigned n=0;for(auto &i:outbox_v056.items)if(i.used&&outboxRequest(i.id,false))++n;return n;}
+  bool outboxCancel(uint16_t id) {auto i=outbox_v056.find(id);if(!i)return false;i->used=false;return true;}
   void handleCmdFrame(size_t len);
-  bool advert();
+  bool advert(bool flood = false);
   void enterCLIRescue();
 
   int  getRecentlyHeard(AdvertPath dest[], int max_num);
+  // Identical group payload format to BaseChatMesh::sendGroupMessage, with
+  // an exact packet hash saved *before* the packet is sent. Not used by apps.
+  bool sendGroupMessageWatched(uint32_t timestamp, mesh::GroupChannel& channel,
+                               const char* sender, const char* text, int text_len);
+  uint8_t getChannelRelayStatus() const { return channel_relay_state; }
+  uint32_t getChannelRelayStatusMs() const { return channel_relay_status_ms; }
+  bool isAdHocRelayEnabled() const { return _ad_hoc_relay_enabled; }
+  bool setAdHocRelayEnabled(bool enabled);
+  bool setAdHocRelayRemember(bool enabled);
+
+  bool isAdHocRelayRemembered() const {
+    return _prefs.adhoc_relay_remember == 1;
+  }
+
 
 protected:
   float getAirtimeBudgetFactor() const override;
@@ -145,6 +207,9 @@ protected:
   void sendFloodScoped(const mesh::GroupChannel& channel, mesh::Packet* pkt, uint32_t delay_millis=0) override;
 
   void logRxRaw(float snr, float rssi, const uint8_t raw[], int len) override;
+  void logRx(mesh::Packet* packet, int len, float score) override;
+  void logTx(mesh::Packet* packet, int len) override;
+  void logTxFail(mesh::Packet* packet, int len) override;
   bool isAutoAddEnabled() const override;
   bool shouldAutoAddContactType(uint8_t type) const override;
   bool shouldOverwriteWhenFull() const override;
@@ -247,6 +312,15 @@ private:
   uint32_t pending_req;   // pending _BINARY_REQ
   BaseSerialInterface *_serial;
   Listener* _listener;
+  bool _ad_hoc_relay_enabled = false;
+
+  // RAM-only monitor of the last Quick Msg channel send. Group-message
+  // payload hash remains invariant as repeaters append path hashes.
+  uint8_t channel_relay_hash[MAX_HASH_SIZE] = {0};
+  uint8_t channel_relay_state = CHANNEL_RELAY_NONE;
+  uint32_t channel_relay_started_ms = 0;
+  uint32_t channel_relay_status_ms = 0;
+  void updateChannelRelayStatus(uint8_t state);
 
   ContactsIterator _iter;
   uint32_t _iter_filter_since;

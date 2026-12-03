@@ -1,4 +1,5 @@
 #pragma once
+#include "../Alpha3Logic.h"
 
 #include <MeshCore.h>
 #include <helpers/ui/DisplayDriver.h>
@@ -75,8 +76,11 @@ class UITask : public AbstractUITask {
   UIScreen* splash;
   UIScreen* home;
   UIScreen* msg_preview;
+  UIScreen* quick_messages;  // FAKETEC_UI_V02_MESSAGING
   UIScreen* curr;
 
+  Alpha3Taps alpha3Taps;
+  void alpha3Gesture(int taps);
   void userLedHandler();
 
   // Button action handlers
@@ -97,6 +101,8 @@ public:
   void begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* node_prefs);
 
   void gotoHomeScreen() { setCurrScreen(home); }
+  void openInbox();
+  void openQuickMsgs();
   void showAlert(const char* text, int duration_millis);
   int  getMsgCount() const { return _msgcount; }
   bool hasDisplay() const { return _display != NULL; }
@@ -118,6 +124,9 @@ public:
   void onMessageRecv(mesh::Packet *pkt, const ContactInfo &from, uint8_t txt_type, uint32_t sender_timestamp, const char* text) override;
   void onChannelMessageRecv(mesh::Packet *pkt, ChannelDetails& channel_details, const char* text) override;
   void onQueueSizeChanged(int offline_queue_size) override;
+  void onACKRecv(uint32_t ack_crc) override;  // FAKETEC_UI_V051_ACK_VOLTAGE
+  void onOutboxDelayedAck() override;
+  void onChannelRelayStatus(uint8_t status) override; // FAKETEC_UI_V053_RELAY_ECHO
   void onDiscoveredContact(ContactInfo &contact, bool is_new, uint8_t path_len, const uint8_t* path) override;
   void onControlDataRecv(const mesh::Packet* pkt) override;
 
