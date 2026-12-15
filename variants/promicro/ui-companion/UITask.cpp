@@ -597,13 +597,13 @@ public:
         display.print("BEST: no recent link");
       }
       display.setCursor(0, 53);
-      // Preserve the original pairing-PIN behavior when the phone is absent.
+      // Show a pairing PIN only when no custom PIN has been saved.
       if (!_task->hasConnection()) {
-        const uint32_t pin = the_mesh.getBLEPin();
+        const uint32_t pin = _task->getDisplayBLEPin();
         if (pin) {
           snprintf(tmp, sizeof(tmp), "PIN:%06lu BLE:OFF", (unsigned long)pin);
         } else {
-          snprintf(tmp, sizeof(tmp), "BLE:WAIT");
+          snprintf(tmp, sizeof(tmp), "%s", _node_prefs->ble_pin ? "BLE:OFF" : "BLE:WAIT");
         }
       } else {
 #if UI_DISCOVER_SCREEN
@@ -617,7 +617,7 @@ public:
         }
       }
       // FAKETEC_UI_V053_RELAY_ECHO: short, persistent home-screen TX status.
-      // Preserve PIN when disconnected. Replaces transient SNR footer only;
+      // Preserve a visible pairing PIN when disconnected. Replaces transient SNR footer only;
       // Link Check still shows two-way SNR on its dedicated results screen.
       const uint8_t txstate = the_mesh.getChannelRelayStatus();
       if (txstate != MyMesh::CHANNEL_RELAY_NONE &&
@@ -633,9 +633,9 @@ public:
           default: break;
         }
         if (txlabel) {
-          if (!_task->hasConnection() && the_mesh.getBLEPin())
+          if (!_task->hasConnection() && _task->getDisplayBLEPin())
             snprintf(tmp, sizeof(tmp), "PIN:%06lu TX:%s",
-                     (unsigned long)the_mesh.getBLEPin(), txlabel);
+                     (unsigned long)_task->getDisplayBLEPin(), txlabel);
           else
             snprintf(tmp, sizeof(tmp), "BLE:%s TX:%s",
                      _task->hasConnection() ? "ON" : "OFF", txlabel);

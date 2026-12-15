@@ -2973,8 +2973,13 @@ bool MyMesh::readUIHistory(unsigned slot,void* data,size_t len){
   uint8_t owner[32];bool ok=f.size()==len+32&&f.read(owner,32)==32&&!memcmp(owner,self_id.pub_key,32)&&f.read((uint8_t*)data,len)==(int)len;f.close();return ok;
 }
 bool MyMesh::writeUIHistory(unsigned slot,const void* data,size_t len){
+#ifdef APRSPH_OLED_UI
+  // Journals remain disabled during the OLED pilot.
+  (void)slot;(void)data;(void)len;return false;
+#else
   if(slot>1||len>4096)return false;auto fs=_store->getSecondaryFS();if(!fs)fs=_store->getPrimaryFS();const char* path=slot?"/aphist1":"/aphist0";
   fs->remove(path);File f=fs->open(path,FILE_O_WRITE);if(!f)return false;bool ok=f.write(self_id.pub_key,32)==32&&f.write((uint8_t*)data,len)==len;f.close();return ok;
+#endif
 }
 void MyMesh::restoreDMJournal(){ /* Alpha 8.1 diagnostic: leave existing journal files untouched. */ }
 bool MyMesh::resumeRecoveredOutbox(){

@@ -23,6 +23,7 @@
 
 #include <helpers/ui/AbstractUITask.h>
 #include <helpers/CompanionNodePrefs.h>
+#include <helpers/ui/aprsph/PairingPinPrivacy.h>
 
 #ifdef UI_NO_DISCOVER_SCREEN
   #error "UI_NO_DISCOVER_SCREEN is obsolete - use -D UI_DISCOVER_SCREEN=0 instead"
@@ -125,7 +126,7 @@ public:
 #endif
 
   BaseChatMesh* getMesh() const { return the_mesh; }
-  uint32_t getBLEPin() const  { return _ble_pin; }
+  uint32_t getDisplayBLEPin() const { return aprsph::visiblePairingPin(_ble_pin, _node_prefs->ble_pin); }
 
   bool isBuzzerQuiet() { 
 #ifdef PIN_BUZZER

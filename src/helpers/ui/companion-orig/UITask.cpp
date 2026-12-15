@@ -1,3 +1,4 @@
+#include <helpers/ui/aprsph/PairingPinPrivacy.h>
 #include "UITask.h"
 #include <Arduino.h>
 #include <helpers/TxtDataHelpers.h>
@@ -306,11 +307,12 @@ void UITask::renderCurrScreen() {
     _display->print(tmp);
 
     // BT pin
-    if (!hasConnection() && _ble_pin != 0) {
+    const uint32_t display_pin = aprsph::visiblePairingPin(_ble_pin, _node_prefs->ble_pin);
+    if (!hasConnection() && display_pin != 0) {
       _display->setColor(UIColor::warning_txt);
       _display->setTextSize(2);
       _display->setCursor(0, 43);
-      sprintf(tmp, "Pin:%d", _ble_pin);
+      snprintf(tmp, sizeof(tmp), "Pin:%06lu", (unsigned long)display_pin);
       _display->print(tmp);
       _display->setColor(UIColor::primary_txt);
     } else {

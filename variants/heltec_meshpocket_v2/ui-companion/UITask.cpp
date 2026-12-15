@@ -388,9 +388,9 @@ public:
           display.drawTextCentered(display.width() / 2, 110, "< Connected >");
         else
           display.drawTextCentered(display.width() / 2, 43, "< Connected >");
-      } else if (_task->getBLEPin() != 0) { // BT pin
+      } else if (_task->getDisplayBLEPin() != 0) { // BT pin
         display.setColor(UIColor::warning_txt);
-        sprintf(tmp, "Pin:%d", _task->getBLEPin());
+        sprintf(tmp, "Pin:%d", _task->getDisplayBLEPin());
         if (_node_prefs->ui_show_clock) {
           display.setTextSize(1);
           display.drawTextCentered(display.width() / 2, 110, tmp);

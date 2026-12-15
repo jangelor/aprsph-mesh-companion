@@ -203,10 +203,10 @@ public:
         display.setTextSize(1);
         display.drawTextCentered(display.width() / 2, display.height()-8, "< Connected >");
 
-      } else if (_task->getBLEPin() != 0) { // BT pin
+      } else if (_task->getDisplayBLEPin() != 0) { // BT pin
         display.setColor(UIColor::warning_txt);
         display.setTextSize(2);
-        sprintf(tmp, "Pin:%d", _task->getBLEPin());
+        sprintf(tmp, "Pin:%d", _task->getDisplayBLEPin());
         display.drawTextCentered(display.width() / 2, display.height()-8, tmp);
       }
     } else if (_page == HomePage::RECENT) {

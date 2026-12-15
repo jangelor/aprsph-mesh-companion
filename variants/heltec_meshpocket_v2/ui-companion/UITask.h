@@ -23,6 +23,7 @@
 
 #include <helpers/ui/AbstractUITask.h>
 #include <helpers/CompanionNodePrefs.h>
+#include <helpers/ui/aprsph/PairingPinPrivacy.h>
 #include "HeltecMeshPocketV2Board.h"
 #include "PowerBankUi.h"
 
@@ -115,7 +116,7 @@ public:
   bool isButtonPressed() const;
 
   BaseChatMesh* getMesh() const { return the_mesh; }
-  uint32_t getBLEPin() const  { return _ble_pin; }
+  uint32_t getDisplayBLEPin() const { return aprsph::visiblePairingPin(_ble_pin, _node_prefs->ble_pin); }
 
   bool isBuzzerQuiet() {
 #ifdef PIN_BUZZER

@@ -82,7 +82,11 @@ public:
   uint8_t aprsph_fav_kind[4] = {};
   uint8_t aprsph_fav_key[4][32] = {};
   char aprsph_presets[3][61] = {};
+  #ifdef APRSPH_OLED_UI
+  uint8_t aprsph_tap4 = 0, aprsph_tap5 = 1, aprsph_tap6 = 3;
+#else
   uint8_t aprsph_tap4 = 0, aprsph_tap5 = 1, aprsph_tap6 = 2;
+#endif
   uint8_t ap_m_speed=6, ap_m_farn=8, ap_m_case=0, ap_m_space=1, ap_m_gap=0, ap_m_live=1, ap_m_rhythm=1;
 #endif
   uint32_t ui_auto_off_delay = AUTO_OFF_MILLIS / 1000;
