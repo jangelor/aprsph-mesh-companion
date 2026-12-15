@@ -26,7 +26,24 @@
   #define SCALE_Y DISPLAY_SCALE_Y
 #endif
 
+#ifdef APRSPH_T114_UI
+#undef SCALE_X
+#undef SCALE_Y
+#define SCALE_X (_portrait ? 1.5f : 1.875f)
+#define SCALE_Y (_portrait ? 1.5f : 2.109375f)
+void ST7789Display::setPortrait(bool portrait) {
+  if(_portrait==portrait)return;
+  _portrait=portrait;
+  display.setPortraitCanvas(portrait);
+  setLogicalSize(portrait?90:128,portrait?160:64);
+}
+#endif
 // Color scheme
+#ifdef APRSPH_T114_UI
+ColorVal UIColor::window_bkg=0, UIColor::title_bkg=7, UIColor::title_txt=1,
+ UIColor::primary_txt=1, UIColor::secondary_txt=6, UIColor::warning_txt=4,
+ UIColor::popup_bkg=7, UIColor::popup_txt=4, UIColor::corp_blue=2;
+#else
 ColorVal UIColor::window_bkg = OLEDDISPLAY_COLOR::BLACK;
 ColorVal UIColor::title_bkg = OLEDDISPLAY_COLOR::BLACK;
 ColorVal UIColor::title_txt = OLEDDISPLAY_COLOR::WHITE;
@@ -36,6 +53,8 @@ ColorVal UIColor::warning_txt = OLEDDISPLAY_COLOR::WHITE;
 ColorVal UIColor::popup_bkg = OLEDDISPLAY_COLOR::BLACK;
 ColorVal UIColor::popup_txt = OLEDDISPLAY_COLOR::WHITE;
 ColorVal UIColor::corp_blue = OLEDDISPLAY_COLOR::WHITE;
+
+#endif
 
 bool ST7789Display::begin() {
   if(!_isOn) {
@@ -68,8 +87,14 @@ void ST7789Display::turnOn() {
     digitalWrite(PIN_TFT_VDD_CTL, LOW);
     digitalWrite(PIN_TFT_RST, HIGH);
     
-    // Re-initialize the display
+    // Re-initialize using the original landscape geometry, then restore canvas.
+#ifdef APRSPH_T114_UI
+    display.setPortraitCanvas(false);
+#endif
     display.init();
+#ifdef APRSPH_T114_UI
+    display.setPortraitCanvas(_portrait);
+#endif
     display.displayOn();
     #ifdef DISPLAY_FLIP_VERTICALLY
     display.flipScreenVertically();
@@ -98,11 +123,19 @@ void ST7789Display::turnOff() {
 }
 
 void ST7789Display::clear() {
+#ifdef APRSPH_T114_UI
+  display.beginColorFrame(UIColor::window_bkg&7);
+#else
   display.clear();
+#endif
 }
 
 void ST7789Display::startFrame(ColorVal bkg) {
+#ifdef APRSPH_T114_UI
+  display.beginColorFrame(bkg&7);
+#else
   display.clear();  // TODO: use bkg
+#endif
   setColor(UIColor::primary_txt);
   display.setFont(ArialMT_Plain_16);
 }
@@ -122,8 +155,12 @@ void ST7789Display::setTextSize(int sz) {
 
 void ST7789Display::setColor(ColorVal c) {
   _color = c;
+#ifdef APRSPH_T114_UI
+  display.setColor(OLEDDISPLAY_COLOR::WHITE); // draw mask; color applied after operation
+#else
   display.setColor((OLEDDISPLAY_COLOR)_color);
   display.setRGB(_color == OLEDDISPLAY_COLOR::WHITE ? ST77XX_WHITE : ST77XX_BLACK);
+#endif
 }
 
 void ST7789Display::setCursor(int x, int y) {
@@ -133,18 +170,30 @@ void ST7789Display::setCursor(int x, int y) {
 
 void ST7789Display::print(const char* str) {
   display.drawString(_x, _y, str);
+#ifdef APRSPH_T114_UI
+  display.commitColorMask(_color&7);
+#endif
 }
 
 void ST7789Display::printWordWrap(const char* str, int max_width) {
   display.drawStringMaxWidth(_x, _y, max_width*SCALE_X, str);
+#ifdef APRSPH_T114_UI
+  display.commitColorMask(_color&7);
+#endif
 }
 
 void ST7789Display::fillRect(int x, int y, int w, int h) {
   display.fillRect(x*SCALE_X + X_OFFSET, y*SCALE_Y + Y_OFFSET, w*SCALE_X, h*SCALE_Y);
+#ifdef APRSPH_T114_UI
+  display.commitColorMask(_color&7);
+#endif
 }
 
 void ST7789Display::drawRect(int x, int y, int w, int h) {
   display.drawRect(x*SCALE_X + X_OFFSET, y*SCALE_Y + Y_OFFSET, w*SCALE_X, h*SCALE_Y);
+#ifdef APRSPH_T114_UI
+  display.commitColorMask(_color&7);
+#endif
 }
 
 void ST7789Display::drawXbm(int x, int y, const uint8_t* bits, int w, int h) {
@@ -181,6 +230,9 @@ void ST7789Display::drawXbm(int x, int y, const uint8_t* bits, int w, int h) {
       }
     }
   }
+#ifdef APRSPH_T114_UI
+  display.commitColorMask(_color&7);
+#endif
 }
 
 uint16_t ST7789Display::getTextWidth(const char* str) {
@@ -188,7 +240,11 @@ uint16_t ST7789Display::getTextWidth(const char* str) {
 }
 
 void ST7789Display::endFrame() {
+#ifdef APRSPH_T114_UI
+  display.displayColorFrame();
+#else
   display.display();
+#endif
 }
 
 #endif

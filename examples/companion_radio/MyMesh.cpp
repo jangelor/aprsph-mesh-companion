@@ -1,6 +1,7 @@
 #include "MyMesh.h"
 
-#include <Arduino.h> // needed for PlatformIO
+#include <Arduino.h>
+#include <stddef.h> // needed for PlatformIO
 #ifdef ENABLE_WIFI_INTERFACE
 #include <WiFi.h>
 #endif
@@ -521,12 +522,15 @@ ContactInfo*  MyMesh::processAck(const uint8_t *data) {
       }
       bool delayed=item->retries>0;
       outbox_v056.complete(*item,_ms->getMillis(),getRTCClock()->getCurrentTime());
-      if (_serial && _serial->isConnected()) {
+#ifdef APRSPH_T114_UI
+      checkpointDMJournal();
+#endif
+      if (appToken && _serial && _serial->isConnected()) {
         out_frame[0]=PUSH_CODE_SEND_CONFIRMED;
         memcpy(&out_frame[1],&appToken,4); memcpy(&out_frame[5],&trip,4);
         _serial->writeFrame(out_frame,9);
       }
-      if (_listener) { _listener->onACKRecv(token); if(appToken!=token) _listener->onACKRecv(appToken); if(delayed)_listener->onOutboxDelayedAck(); }
+      if (_listener) { _listener->onACKRecv(token); if(appToken && appToken!=token) _listener->onACKRecv(appToken); if(delayed)_listener->onOutboxDelayedAck(); }
       return from;
     }
   }
@@ -1190,6 +1194,9 @@ void MyMesh::begin() {
   bootstrapRTCfromContacts();
   addChannel("Public", PUBLIC_GROUP_PSK); // pre-configure public channel
   _store->loadChannels(this);
+#ifdef APRSPH_T114_UI
+  restoreDMJournal();
+#endif
 
   radio_driver.setParams(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
   radio_driver.setTxPower(_prefs.tx_power_dbm);
@@ -2889,6 +2896,9 @@ int MyMesh::sendMessage(const ContactInfo& recipient, uint32_t timestamp, uint8_
     if (recipient.type == ADV_TYPE_CHAT && attempt < 248 && strlen(text) <= MAX_TEXT_LEN-2)
       outbox_v056.sent(recipient.id.pub_key,timestamp,attempt,text,expected_ack,est_timeout,_ms->getMillis());
     else outbox_v056.gate(_ms->getMillis(),est_timeout+15000u);
+#ifdef APRSPH_T114_UI
+    checkpointDMJournal();
+#endif
   }
   return result;
 }
@@ -2939,8 +2949,51 @@ bool MyMesh::handleGroupOutboxV056(const char* arg,char* reply,uint32_t now){
   snprintf(reply,130,"Group %s %s %u/3 echo %lu expiry %lu full %lu RAM",group_v056.enabled?"ON":"OFF",group_v056.any?"ANY":"RPT",group_v056.count(),(unsigned long)group_v056.confirmed,(unsigned long)group_v056.expired,(unsigned long)group_v056.full);return true;
 }
 
+#ifdef APRSPH_T114_UI
+// CRC detects torn/corrupted records, not deliberate modification. No crypto claims.
+uint32_t MyMesh::dmJournalCRC(const DMJournal& j){
+  const uint8_t* p=(const uint8_t*)&j;uint32_t crc=0xffffffffu;
+  for(size_t i=0;i<offsetof(DMJournal,crc);++i){crc^=p[i];for(int b=0;b<8;++b)crc=(crc>>1)^((crc&1)?0xedb88320u:0);}
+  return ~crc;
+}
+bool MyMesh::readDMJournal(unsigned slot, DMJournal& j){
+  auto fs=_store->getSecondaryFS();if(!fs)fs=_store->getPrimaryFS();
+  const char* path=slot?"/apdm1":"/apdm0";
+  File f=_store->openRead(fs,path);if(!f)return false;
+  bool ok=f.size()==sizeof(j)&&f.read((uint8_t*)&j,sizeof(j))==(int)sizeof(j);f.close();
+  if(!ok||j.magic!=0x394d4441u||!j.generation||memcmp(j.owner,self_id.pub_key,32)||j.crc!=dmJournalCRC(j)||j.count>OutboxV056::HISTORY)return false;
+  for(unsigned k=0;k<OutboxV056::CAP;++k){const auto& x=j.rows[k];if(!x.id)continue;
+    if(!x.timestamp||!x.text[0]||!memchr(x.text,0,sizeof(x.text))||x.nacks>4||x.retries>OutboxV056::LIMIT+OutboxV056::EXTRA||x.attempt>=255)return false;
+    for(unsigned a=0;a<k;++a)if(j.rows[a].id==x.id)return false;
+  }return true;
+}
+bool MyMesh::readUIHistory(unsigned slot,void* data,size_t len){
+  if(slot>1||len>4096)return false;auto fs=_store->getSecondaryFS();if(!fs)fs=_store->getPrimaryFS();
+  File f=_store->openRead(fs,slot?"/aphist1":"/aphist0");if(!f)return false;
+  uint8_t owner[32];bool ok=f.size()==len+32&&f.read(owner,32)==32&&!memcmp(owner,self_id.pub_key,32)&&f.read((uint8_t*)data,len)==(int)len;f.close();return ok;
+}
+bool MyMesh::writeUIHistory(unsigned slot,const void* data,size_t len){
+  if(slot>1||len>4096)return false;auto fs=_store->getSecondaryFS();if(!fs)fs=_store->getPrimaryFS();const char* path=slot?"/aphist1":"/aphist0";
+  fs->remove(path);File f=fs->open(path,FILE_O_WRITE);if(!f)return false;bool ok=f.write(self_id.pub_key,32)==32&&f.write((uint8_t*)data,len)==len;f.close();return ok;
+}
+void MyMesh::restoreDMJournal(){ /* Alpha 8.1 diagnostic: leave existing journal files untouched. */ }
+bool MyMesh::resumeRecoveredOutbox(){
+  if(!dm_restored){outbox_v056.paused=false;return true;}
+  const uint32_t epoch=getRTCClock()->getCurrentTime(),now=_ms->getMillis();
+  // Require a plausible clock; never reset a message's original age on reboot.
+  if(epoch<1704067200u)return false;
+  for(const auto& i:outbox_v056.items)if(i.used&&i.timestamp>epoch)return false;
+  for(auto& i:outbox_v056.items)if(i.used){uint32_t age=epoch-i.timestamp;if(age>=86400u){i.used=false;continue;}i.born=now-age*1000u;i.due=now+60000u;}
+  dm_restored=false;outbox_v056.paused=false;outbox_v056.gate(now,60000u);checkpointDMJournal();return true;
+}
+void MyMesh::checkpointDMJournal(){ /* Alpha 8.1 diagnostic: RAM-only Outbox. */ }
+#endif
+
 void MyMesh::serviceOutboxV056() {
   uint32_t now = _ms->getMillis();
+#ifdef APRSPH_T114_UI
+  if(dm_restored)return;
+#endif
   outbox_v056.maintain(now);
   group_v056.maintain(now);
   if (_cli_rescue || _mgr->getOutboundTotal() > 0) return;
@@ -2966,6 +3019,9 @@ void MyMesh::serviceOutboxV056() {
   uint32_t ack=0, timeout=0;
   int rc=BaseChatMesh::sendMessage(route,item->timestamp,item->attempt+1,item->text,ack,timeout);
   outbox_v056.retryResult(*item,rc != MSG_SEND_FAILED,ack,timeout,now);
+#ifdef APRSPH_T114_UI
+  checkpointDMJournal();
+#endif
 }
 
 void MyMesh::loop() {
@@ -2991,6 +3047,9 @@ void MyMesh::loop() {
 #endif
   }
 
+#ifdef APRSPH_T114_UI
+  if(!dm_check_after||OutboxV056::reached(_ms->getMillis(),dm_check_after)){dm_check_after=_ms->getMillis()+250u;checkpointDMJournal();}
+#endif
   // is there are pending dirty contacts write needed?
   if (dirty_contacts_expiry && millisHasNowPassed(dirty_contacts_expiry)) {
     saveContacts();

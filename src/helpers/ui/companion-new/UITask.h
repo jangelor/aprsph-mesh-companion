@@ -84,6 +84,11 @@ class UITask : public AbstractUITask {
   UIScreen* home;
   UIScreen* msg_preview;
   UIScreen* curr;
+#ifdef APRSPH_T114_UI
+  UIScreen* aprsph_quick = nullptr;
+  UIScreen* quick_messages = nullptr;
+  bool aprsph_portrait=false;
+#endif
 
   void userLedHandler();
 
@@ -110,6 +115,25 @@ public:
              BaseChatMesh* mesh, uint32_t ble_pin, const char* ver, const char* build_date);
 
   void gotoHomeScreen() { setCurrScreen(home); }
+#ifdef APRSPH_T114_UI
+  void openAprsphQuick();
+  void openAprsphLink();
+  void openAprsphAdvert();
+  bool aprsphPortrait() const { return aprsph_portrait; }
+  void toggleAprsphPortrait();
+  bool aprsphClock() const { return _node_prefs->ui_show_clock != 0; }
+  void toggleAprsphClock();
+  float aprsphTimezone() const { return _node_prefs->tz_offset; }
+  void setAprsphTimezone(int quarters);
+  bool aprsphClock12h() const { return _node_prefs->aprsph_clock_12h != 0; }
+  void toggleAprsphClock12h();
+  void openInbox();
+  void openQuickMsgs();
+  void openFavorites();
+  void onACKRecv(uint32_t token) override;
+  void onOutboxDelayedAck() override;
+  void onChannelRelayStatus(uint8_t state) override;
+#endif
   void showAlert(const char* text, int duration_millis);
   int  getMsgCount() const { return _msgcount; }
   bool hasDisplay() const { return _display != NULL; }

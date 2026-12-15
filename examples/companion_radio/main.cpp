@@ -157,11 +157,28 @@ void setup() {
   }
 #endif
 
+#ifdef APRSPH_T114_UI
+  auto bootStage = [&](const char* text) {
+    Serial.println(text);
+#ifdef DISPLAY_CLASS
+    if (disp) {
+      disp->startFrame();
+      disp->setTextSize(1);
+      disp->drawTextCentered(disp->width() / 2, 28, text);
+      disp->endFrame();
+    }
+#endif
+  };
+  bootStage("1 Radio init");
+#endif
   if (!radio_init()) { halt(); }
 
   fast_rng.begin(radio_driver.getRngSeed());
 
 #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
+#ifdef APRSPH_T114_UI
+  bootStage("2 Filesystem");
+#endif
   InternalFS.begin();
   #if defined(QSPIFLASH)
     if (!QSPIFlash.begin()) {
@@ -175,14 +192,23 @@ void setup() {
       ExtraFS.begin();
   #endif
   #endif
+#ifdef APRSPH_T114_UI
+  bootStage("3 Mesh init");
+#endif
   store.begin();
   the_mesh.begin();
 #elif defined(RP2040_PLATFORM)
   LittleFS.begin();
+#ifdef APRSPH_T114_UI
+  bootStage("3 Mesh init");
+#endif
   store.begin();
   the_mesh.begin();
 #elif defined(ESP32)
   SPIFFS.begin(true);
+#ifdef APRSPH_T114_UI
+  bootStage("3 Mesh init");
+#endif
   store.begin();
   the_mesh.begin();
 #else
@@ -216,6 +242,9 @@ void setup() {
     prefix = "";
     ble_name = the_mesh.getNodePrefs()->ble_name;
   }
+#ifdef APRSPH_T114_UI
+  bootStage("4 Bluetooth");
+#endif
   bluetooth_interface.begin((const char *) prefix, ble_name, the_mesh.getBLEPin());
   interface_manager.addInterface(InterfaceType::Bluetooth, &bluetooth_interface);
 #endif
@@ -314,7 +343,13 @@ void setup() {
   interface_manager.addInterface(InterfaceType::HardwareSerial, &hardware_serial_interface);
 #endif
 
+#ifdef APRSPH_T114_UI
+  bootStage("5 Interface");
+#endif
   the_mesh.startInterface(interface_manager);
+#ifdef APRSPH_T114_UI
+  bootStage("6 Sensors");
+#endif
   sensors.begin();
 
 #if ENV_INCLUDE_GPS == 1
@@ -322,6 +357,9 @@ void setup() {
 #endif
 
 #ifdef DISPLAY_CLASS
+#ifdef APRSPH_T114_UI
+  bootStage("7 UI init");
+#endif
   ui_task.begin(disp, &sensors, the_mesh.getNodePrefs(), &interface_manager, &the_mesh, the_mesh.getBLEPin(), FIRMWARE_VERSION, FIRMWARE_BUILD_DATE);
   the_mesh.setListener(&ui_task);
 #ifdef EINK_REFRESH_LOOP

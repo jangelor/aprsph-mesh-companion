@@ -76,6 +76,15 @@ public:
     #define EINK_MAX_PARTIAL_REFRESH 0
   #endif
   uint8_t ui_show_clock = UI_SHOW_CLOCK;
+#ifdef APRSPH_T114_UI
+  uint8_t aprsph_portrait = 0;
+  uint8_t aprsph_clock_12h = 0;
+  uint8_t aprsph_fav_kind[4] = {};
+  uint8_t aprsph_fav_key[4][32] = {};
+  char aprsph_presets[3][61] = {};
+  uint8_t aprsph_tap4 = 0, aprsph_tap5 = 1, aprsph_tap6 = 2;
+  uint8_t ap_m_speed=6, ap_m_farn=8, ap_m_case=0, ap_m_space=1, ap_m_gap=0, ap_m_live=1, ap_m_rhythm=1;
+#endif
   uint32_t ui_auto_off_delay = AUTO_OFF_MILLIS / 1000;
   int32_t ui_backlight_delay = 5;
   #if defined(BACKLIGHT_BTN)
@@ -270,6 +279,28 @@ private:
   protected:
     void structure() override {
   	def("show_clock", _parent->ui_show_clock);
+#ifdef APRSPH_T114_UI
+    def("aprsph_portrait", _parent->aprsph_portrait);
+    def("aprsph_clock_12h", _parent->aprsph_clock_12h);
+    def("af_kind", (void*)_parent->aprsph_fav_kind, 4);
+    def("af_key0", (void*)_parent->aprsph_fav_key[0], 32);
+    def("af_key1", (void*)_parent->aprsph_fav_key[1], 32);
+    def("af_key2", (void*)_parent->aprsph_fav_key[2], 32);
+    def("af_key3", (void*)_parent->aprsph_fav_key[3], 32);
+    def("ap_msg0", _parent->aprsph_presets[0], 61);
+    def("ap_msg1", _parent->aprsph_presets[1], 61);
+    def("ap_msg2", _parent->aprsph_presets[2], 61);
+    def("ap_tap4", _parent->aprsph_tap4);
+    def("ap_tap5", _parent->aprsph_tap5);
+    def("ap_tap6", _parent->aprsph_tap6);
+    def("ap_m_speed", _parent->ap_m_speed);
+    def("ap_m_farn", _parent->ap_m_farn);
+    def("ap_m_case", _parent->ap_m_case);
+    def("ap_m_space", _parent->ap_m_space);
+    def("ap_m_gap", _parent->ap_m_gap);
+    def("ap_m_live", _parent->ap_m_live);
+    def("ap_m_rhythm", _parent->ap_m_rhythm);
+#endif
   	def("auto_off", _parent->ui_auto_off_delay);
   	def("bl_dly", _parent->ui_backlight_delay);
   	def("bl_keys", _parent->ui_backlight_on_keys);

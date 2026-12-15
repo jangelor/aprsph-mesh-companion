@@ -93,6 +93,23 @@ class MyMesh : public BaseChatMesh, public DataStoreHost {
   uint8_t groupPathEvidenceV056(const mesh::Packet* pkt);
   bool handleGroupOutboxV056(const char* arg,char* reply,uint32_t now);
   void serviceOutboxV056();
+#ifdef APRSPH_T114_UI
+  // Versioned, identity-bound snapshots. Restored entries start paused.
+  struct DMJournal {
+    uint32_t magic, generation;
+    uint8_t owner[32];
+    struct Row { uint32_t timestamp, appAck; uint16_t id; uint8_t retries, attempt, nacks; uint8_t key[32]; char text[OutboxV056::TEXT+1]; uint32_t acks[4]; } rows[OutboxV056::CAP];
+    struct Receipt {uint32_t timestamp, epoch, delay; uint16_t id; uint8_t retries; uint8_t key[32];} receipts[OutboxV056::HISTORY];
+    uint8_t count;
+    uint32_t crc;
+  } dm_saved{};
+  bool dm_journal_failed=false, dm_restored=false;
+  uint32_t dm_write_after=0, dm_check_after=0;
+  static uint32_t dmJournalCRC(const DMJournal& j);
+  bool readDMJournal(unsigned slot, DMJournal& j);
+  void restoreDMJournal();
+  void checkpointDMJournal();
+#endif
 public:
   // FAKETEC_UI_V053_RELAY_ECHO: a received matching retransmission, not an ACK.
   enum ChannelRelayStatus : uint8_t {
@@ -134,6 +151,15 @@ public:
   bool outboxPaused() const { return outbox_v056.paused; }
   bool outboxEnabled() const { return outbox_v056.enabled; }
   void outboxPause(bool p) { outbox_v056.paused=p; }
+#ifdef APRSPH_T114_UI
+  bool outboxRecovered() const {return dm_restored;}
+  bool outboxStorageFailed() const {return dm_journal_failed;}
+  bool resumeRecoveredOutbox();
+  // Fixed-size, local UI history slots; never exposed as new RF commands.
+  bool readUIHistory(unsigned slot,void* data,size_t len);
+  bool writeUIHistory(unsigned slot,const void* data,size_t len);
+  void discardRecoveredOutbox(){for(auto& i:outbox_v056.items)i.used=false;dm_restored=false;outbox_v056.paused=true;checkpointDMJournal();}
+#endif
   const OutboxV056::Item* getOutboxSlot(unsigned slot) const { return slot<OutboxV056::CAP && outbox_v056.items[slot].used ? &outbox_v056.items[slot] : nullptr; }
   const OutboxV056::Receipt* getOutboxReceipt(unsigned i) const {return outbox_v056.receipt(i);}
   unsigned outboxHistoryCount() const {return outbox_v056.historyCount;}
@@ -164,12 +190,14 @@ public:
 
 
   void enterCLIRescue() override;
-  void savePrefs() override {
+  bool savePrefsChecked() {
     _prefs.node_lat = sensors.node_lat;
     _prefs.node_lon = sensors.node_lon;
-    _store->savePrefs(_prefs);
+    if (!_store->savePrefs(_prefs)) return false;
     _prefs.clearDirty();
+    return true;
   }
+  void savePrefs() override { savePrefsChecked(); }
 
 protected:
   float getAirtimeBudgetFactor() const override;

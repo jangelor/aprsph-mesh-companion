@@ -106,6 +106,10 @@ class ST7789Spi : public OLEDDisplay {
       SPISettings 		    _spiSettings;
       uint16_t            _RGB=0xFFFF;
       uint8_t             _buffheight;
+#ifdef APRSPH_T114_UI
+      static constexpr unsigned MASK_BYTES=240*17;
+      uint8_t planes[3][MASK_BYTES]={};
+#endif
   public:
     /* pass _cs as -1 to indicate "do not use CS pin", for cases where it is hard wired low */
     ST7789Spi(SPIClass *spiClass,uint8_t _rst, uint8_t _dc, uint8_t _cs, OLEDDISPLAY_GEOMETRY g = GEOMETRY_RAWMODE,uint16_t width=240,uint16_t height=135,int mosi=-1,int miso=-1,int clk=-1) {
@@ -150,6 +154,45 @@ class ST7789Spi : public OLEDDisplay {
       return true;
     }
 
+#ifdef APRSPH_T114_UI
+    // Use existing OLED primitives as a 1-bit drawing mask, compositing into
+    // three palette bitplanes (12,240 bytes instead of a 64,800 byte RGB565 framebuffer).
+    void setPortraitCanvas(bool portrait){
+      // The landscape allocation is 4080 bytes; portrait needs only 4050.
+      setGeometry(GEOMETRY_RAWMODE,portrait?135:240,portrait?240:135);
+      _buffheight=(displayHeight+7)/8;
+      if(buffer)clear();
+    }
+    void beginColorFrame(uint8_t index){
+      for(unsigned p=0;p<3;++p)memset(planes[p],(index&(1u<<p))?0xff:0,MASK_BYTES);
+      clear();
+    }
+    void commitColorMask(uint8_t index){
+      if(!buffer||displayBufferSize>MASK_BYTES)return;
+      for(unsigned i=0;i<displayBufferSize;++i){uint8_t mask=buffer[i];if(!mask)continue;
+        for(unsigned p=0;p<3;++p){if(index&(1u<<p))planes[p][i]|=mask;else planes[p][i]&=uint8_t(~mask);}
+        buffer[i]=0;
+      }
+    }
+    void displayColorFrame(){
+      const bool portrait=displayWidth==135 && displayHeight==240;
+      if(!portrait && (displayWidth!=240||displayHeight!=135))return;
+      static const uint16_t palette[8]={0x0000,0xFFFF,0x07FF,0x07E0,0xFFE0,0xF800,0xBDF7,0x18C8};
+      uint16_t row[240];
+      set_CS(LOW);_spi->beginTransaction(_spiSettings);
+      // Keep the proven landscape controller configuration; rotate pixels
+      // in software for the portrait canvas, avoiding panel offset changes.
+      for(unsigned y=0;y<135;++y){
+        for(unsigned x=0;x<240;++x){const unsigned cx=portrait?y:x, cy=portrait?239-x:y;
+          const unsigned pos=(cy/8)*displayWidth+cx;const uint8_t bit=1u<<(cy%8);
+          unsigned idx=0;for(unsigned p=0;p<3;++p)if(planes[p][pos]&bit)idx|=1u<<p;
+          uint16_t v=palette[idx];row[x]=(v>>8)|(v<<8);}
+        setAddrWindow(0,y,240,1);
+        _spi->transfer(row,NULL,sizeof(row));
+      }
+      _spi->endTransaction();set_CS(HIGH);
+    }
+#endif
     void display(void) {
     #ifdef OLEDDISPLAY_DOUBLE_BUFFER
 
@@ -366,8 +409,13 @@ class ST7789Spi : public OLEDDisplay {
   private:
 
    void setAddrWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
+#ifdef APRSPH_T114_UI
+    x += (320-240)/2;
+    y += (240-135)/2;
+#else
     x += (320-displayWidth)/2;
     y += (240-displayHeight)/2;
+#endif
     
     uint32_t xa = ((uint32_t)x << 16) | (x + w - 1);
     uint32_t ya = ((uint32_t)y << 16) | (y + h - 1);

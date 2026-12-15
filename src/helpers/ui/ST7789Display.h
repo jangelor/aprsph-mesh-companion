@@ -11,6 +11,9 @@ class ST7789Display : public DisplayDriver {
   bool _isOn;
   uint16_t _color;
   int _x=0, _y=0;
+#ifdef APRSPH_T114_UI
+  bool _portrait=false;
+#endif
 
   bool i2c_probe(TwoWire& wire, uint8_t addr);
 public:
@@ -22,6 +25,18 @@ public:
   ST7789Display() : DisplayDriver(128, 64), display(&SPI1, PIN_TFT_RST, PIN_TFT_DC, PIN_TFT_CS, GEOMETRY_RAWMODE, 240, 135) {_isOn = false;}
 #endif
   bool begin();
+#ifdef APRSPH_T114_UI
+  void setPortrait(bool portrait);
+  void drawTextCentered(int mid_x, int y, const char* str) override {
+    int w=getTextWidth(str);
+    if(w>width())drawTextEllipsized(0,y,width(),str);
+    else DisplayDriver::drawTextCentered(mid_x,y,str);
+  }
+  void drawTextRightAlign(int x_anch,int y,const char* str) override {
+    if(getTextWidth(str)>x_anch)drawTextEllipsized(0,y,x_anch>0?x_anch:1,str);
+    else DisplayDriver::drawTextRightAlign(x_anch,y,str);
+  }
+#endif
 
   bool isOn() override { return _isOn; }
   void turnOn() override;
