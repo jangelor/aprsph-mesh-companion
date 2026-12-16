@@ -143,6 +143,7 @@ public:
 };
 static const char* const morseCaseNames[]={"Sentence","CAPS","lower"};
 class AprsphMorseKey {
+  bool strictPIN=false;
   bool armed=false,raw=false,stable=false,accept=false,wordArmed=false,erasing=false;
   uint32_t changed=0,down=0,up=0,lastErase=0;
   char code[13]={}, lastCode[13]={}, rhythmCode[13]={}; uint16_t lengths[12]={}; unsigned n=0; bool extra=false, overflow=false, toolsCue=false, firstRepeat=false;
@@ -150,14 +151,15 @@ class AprsphMorseKey {
   void clearCode(){n=0;code[0]=rhythmCode[0]=0;extra=overflow=false;}
   void updateRhythm(){
     rhythmCode[0]=0;
-    if(extra||overflow||n<2||!strcmp(code,"..--")||!strcmp(code,"...-.-")||!strcmp(code,"...---...")||(n>=6&&strspn(code,".")==n))return;
+    if(strictPIN||extra||overflow||n<2||!strcmp(code,"..--")||!strcmp(code,"...-.-")||!strcmp(code,"...---...")||(n>=6&&strspn(code,".")==n))return;
     if(!aprsphRhythmCode(lengths,n,aprsphMorseTiming().dotLimit,rhythmCode))rhythmCode[0]=0;
   }
   const char* interpreted()const{return rhythmCode[0]?rhythmCode:code;}
   int startErase(uint32_t now){clearCode();lastCode[0]=0;lastValue=0;lastExtra=false;wordArmed=false;erasing=true;firstRepeat=true;lastErase=now;return ERASE;}
 public:
   enum { CONTROL=256, INVALID=257, DOWN=258, ERASE=259, SYMBOL=260, WORD_GAP=261, RELEASE=262, TOOLS_CUE=263 };
-  void reset(){*this=AprsphMorseKey();}
+  void reset(){bool strict=strictPIN;*this=AprsphMorseKey();strictPIN=strict;}
+  void setStrictPIN(){strictPIN=true;reset();}
   const char* pending()const{return code;}
   bool more()const{return n>8||extra;}
   bool deleting()const{return erasing;}
@@ -169,6 +171,10 @@ public:
   bool showingLast()const{return !n&&lastCode[0];}
   int preview()const{
     if(!n)return 0;
+    if(strictPIN){
+      if(overflow||extra||n!=5)return INVALID;
+      const char c=aprsphMorseDecode(code);return c>='0'&&c<='9'?c:INVALID;
+    }
     if(!overflow&&!extra){
       if(!strcmp(code,"..--"))return ' ';
       if(!strcmp(code,"...-.-"))return CONTROL; // SK retains its tools mapping.

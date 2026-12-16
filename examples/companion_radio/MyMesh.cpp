@@ -1247,12 +1247,122 @@ bool MyMesh::isValidClientRepeatFreq(uint32_t f) const {
   return false;
 }
 
+#ifdef APRSPH_PRIVACY_LAB
+#include <helpers/MultiSerialInterface.h>
+#include <helpers/ui/aprsph/PrivacyKdf.h>
+extern void aprsphRestrictPairing(bool restrict);
+extern bool aprsphAuthenticatedBond();
+extern const char* aprsphBondStatus();
+unsigned MyMesh::privacyWait() const {
+  const uint32_t elapsed=millis()-_privacyRetryStart;return elapsed>=_privacyRetryDuration?0:(_privacyRetryDuration-elapsed+999U)/1000U;
+}
+void MyMesh::privacyLock(){
+  if(!privacyEnabled()&&!_privacyFault)return;
+  _privacyLocked=true;_privacyVerified=false;
+  aprsphRestrictPairing(false); // do not interfere with ordinary pairing
+  if(_serial)static_cast<MultiSerialInterface*>(_serial)->privacyGate(privacyCommandsBlocked());
+  if(privacyCommandsBlocked()){_iter_started=false;_cli_rescue=false;memset(cli_command,0,sizeof(cli_command));}
+  // Keep the ordinary app transport running in screen-only mode. On a detected
+  // storage fault escalate to full privacy, even if the screen was already locked.
+  if(privacyInterfacesBlocked()){
+    _iter_started=false;_cli_rescue=false;memset(cli_command,0,sizeof(cli_command));
+    if(_serial)static_cast<MultiSerialInterface*>(_serial)->privacySuspend();
+  }
+}
+void MyMesh::privacyUnlock(){
+  if(_privacyFault||!_privacyLocked||!_privacyVerified)return;
+  if(_prefs.ap_pin_manual){
+    const uint8_t old=_prefs.ap_pin_manual;_prefs.ap_pin_manual=0;
+    if(!savePrefsChecked()){_prefs.ap_pin_manual=old;_privacyFault=true;privacyLock();return;}
+  }
+  _privacyVerified=false;_privacyLocked=false;aprsphRestrictPairing(false);
+  if(_serial){auto* s=static_cast<MultiSerialInterface*>(_serial);s->privacyGate(false);s->privacyResume();}
+}
+bool MyMesh::privacyVerify(const char* pin,unsigned len){
+  using namespace AprsphPrivacy;
+  auto& c=_prefs.privacy;_privacyVerified=false;
+  if(_privacyFault||!valid(c)||privacyWait()||!validPIN(pin,len))return false;
+  // Persist a charged attempt BEFORE testing the verifier. Reboot cannot reset the count.
+  if(c.failures<20)++c.failures;
+  _privacyRetryStart=millis();_privacyRetryDuration=delaySeconds(c.failures)*1000UL;
+  if(!savePrefsChecked()){_privacyFault=true;privacyLock();return false;}
+  uint8_t got[32];derive(pin,len,c.salt,got);
+  bool ok=equal(got,c.verifier,sizeof(got))&&len==c.length;wipe(got,sizeof(got));
+  if(!ok){privacyLock();return false;}
+  const uint8_t prior=c.failures;c.failures=0;
+  if(!savePrefsChecked()){c.failures=prior;_privacyFault=true;privacyLock();return false;}
+  _privacyRetryDuration=0;_privacyVerified=true;return true;
+}
+bool MyMesh::privacySetPIN(const char* pin,unsigned len){
+  using namespace AprsphPrivacy;
+  if(_privacyLocked||_privacyFault||!validPIN(pin,len)||(privacyEnabled()&&!_privacyVerified))return false;
+  _privacyVerified=false;
+  Config old=_prefs.privacy, next{};next.version=valid(old)?old.version:3;next.length=(uint8_t)len;next.autoIndex=old.autoIndex<6?old.autoIndex:0;
+  getRNG()->random(next.salt,sizeof(next.salt));if(!nonzero(next.salt,16))return false;
+  derive(pin,len,next.salt,next.verifier);_prefs.privacy=next;wipe(&next,sizeof(next));
+  if(!savePrefsChecked()){_prefs.privacy=old;wipe(&old,sizeof(old));_privacyFault=true;privacyLock();return false;}
+  wipe(&old,sizeof(old));_privacyRetryDuration=0;return true;
+}
+bool MyMesh::privacyDisable(){
+  if(_privacyLocked||_privacyFault||!privacyEnabled()||!_privacyVerified)return false;
+  _privacyVerified=false;auto old=_prefs.privacy;_prefs.privacy=AprsphPrivacy::Config{};
+  _prefs.ap_pin_manual=0;
+  if(!savePrefsChecked()){_prefs.privacy=old;AprsphPrivacy::wipe(&old,sizeof(old));_privacyFault=true;privacyLock();return false;}
+  AprsphPrivacy::wipe(&old,sizeof(old));return true;
+}
+bool MyMesh::privacyManualLock(){
+  if(_privacyLocked||_privacyFault||!privacyEnabled())return false;
+  if(privacyConnectedHold()){
+    _prefs.ap_pin_manual=1;
+    if(!savePrefsChecked()){_privacyFault=true;privacyLock();return false;}
+  }
+  privacyLock();return true;
+}
+const char* MyMesh::privacyBondStatus() const {
+  if(_privacyFault)return "Storage error";
+  if(!privacyConnectedHold())return "PIN required";
+  if(_prefs.ap_pin_manual)return "Manual lock: PIN";
+  return aprsphBondStatus();
+}
+bool MyMesh::privacyPhonePresent() const {
+  return privacyConnectedHold()&&aprsphAuthenticatedBond();
+}
+bool MyMesh::privacyTryBondUnlock(){
+  if(!AprsphPrivacy::canBondUnlock(privacyConnectedHold(),_privacyLocked,_privacyFault,_prefs.ap_pin_manual!=0,aprsphAuthenticatedBond()))return false;
+  // Only the UI calls this in the main loop. A stored, MITM-authenticated
+  // bond is an alternate credential, not a successful PIN guess.
+  _privacyVerified=true;privacyUnlock();return !_privacyLocked;
+}
+bool MyMesh::privacyToggleMode(){
+  if(_privacyLocked||_privacyFault||!privacyEnabled())return false;
+  _privacyVerified=false;
+  auto& v=_prefs.privacy.version;const uint8_t old=v;v=old>=1&&old<3?old+1:1;
+  if(!savePrefsChecked()){v=old;_privacyFault=true;privacyLock();return false;}
+  return true;
+}
+bool MyMesh::privacyCycleAuto(){
+  if(_privacyLocked||_privacyFault||!privacyEnabled())return false;
+  auto& v=_prefs.privacy.autoIndex;uint8_t old=v;v=(v+1)%6;
+  if(!savePrefsChecked()){v=old;_privacyFault=true;privacyLock();return false;}return true;
+}
+#endif
 void MyMesh::startInterface(BaseSerialInterface &serial) {
   _serial = &serial;
+#ifdef APRSPH_PRIVACY_LAB
+  _privacyLocked=privacyEnabled();
+  _privacyFault=_privacyLocked&&!AprsphPrivacy::valid(_prefs.privacy);
+  _privacyRetryStart=millis();_privacyRetryDuration=AprsphPrivacy::delaySeconds(_prefs.privacy.failures)*1000UL;
+  aprsphRestrictPairing(false); // ordinary encrypted app access on Connected boot
+  static_cast<MultiSerialInterface*>(&serial)->privacyGate(privacyCommandsBlocked());
+  if(privacyInterfacesBlocked()){static_cast<MultiSerialInterface*>(&serial)->privacySuspend(true);return;}
+#endif
   serial.enable();
 }
 
 void MyMesh::handleCmdFrame(size_t len) {
+#ifdef APRSPH_PRIVACY_LAB
+  if(privacyCommandsBlocked())return;
+#endif
   if (cmd_frame[0] == CMD_DEVICE_QUERY && len >= 2) { // sent when app establishes connection
     app_target_ver = cmd_frame[1];                    // which version of protocol does app understand
 
@@ -1728,7 +1838,7 @@ void MyMesh::handleCmdFrame(size_t len) {
     memcpy(&reply[i], &total, 4); i += 4;
     _serial->writeFrame(reply, i);
   } else if (cmd_frame[0] == CMD_EXPORT_PRIVATE_KEY) {
-#if ENABLE_PRIVATE_KEY_EXPORT
+#if ENABLE_PRIVATE_KEY_EXPORT && !defined(APRSPH_PRIVACY_LAB)
     uint8_t reply[65];
     reply[0] = RESP_CODE_PRIVATE_KEY;
     self_id.writeTo(&reply[1], 64);
@@ -1737,7 +1847,7 @@ void MyMesh::handleCmdFrame(size_t len) {
     writeDisabledFrame();
 #endif
   } else if (cmd_frame[0] == CMD_IMPORT_PRIVATE_KEY && len >= 65) {
-#if ENABLE_PRIVATE_KEY_IMPORT
+#if ENABLE_PRIVATE_KEY_IMPORT && !defined(APRSPH_PRIVACY_LAB)
     if (!mesh::LocalIdentity::validatePrivateKey(&cmd_frame[1])) {
         writeErrFrame(ERR_CODE_ILLEGAL_ARG); // invalid key
     } else {
@@ -2273,12 +2383,18 @@ void MyMesh::saveContacts() {
 }
 
 void MyMesh::enterCLIRescue() {
+#ifdef APRSPH_PRIVACY_LAB
+  if(privacyCommandsBlocked())return;
+#endif
   _cli_rescue = true;
   cli_command[0] = 0;
   Serial.println("========= CLI Rescue =========");
 }
 
 bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char* reply) {
+#ifdef APRSPH_PRIVACY_LAB
+  if(privacyCommandsBlocked()){strcpy(reply,"Device locked");return true;}
+#endif
   while (*command == ' ') command++; // skip leading spaces
 
   if (strlen(command) > 4 && command[2] == '|') { // optional prefix (for companion radio CLI)
@@ -2690,6 +2806,9 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
 }
 
 void MyMesh::checkCLIRescueCmd() {
+#ifdef APRSPH_PRIVACY_LAB
+  if(privacyCommandsBlocked())return;
+#endif
   int len = strlen(cli_command);
   // `cli_command` must stay NUL-terminated within its bounds. If it ever isn't,
   // strlen() above can return >= sizeof(cli_command) and the loop below would
@@ -2865,6 +2984,9 @@ void MyMesh::checkCLIRescueCmd() {
 }
 
 void MyMesh::checkSerialInterface() {
+#ifdef APRSPH_PRIVACY_LAB
+  if(privacyCommandsBlocked())return;
+#endif
   size_t len = _serial->checkRecvFrame(cmd_frame);
   if (len > 0) {
     handleCmdFrame(len);

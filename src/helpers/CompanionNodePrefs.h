@@ -4,6 +4,9 @@
 #include <helpers/CommonRadioPrefs.h>
 #include <helpers/CommonGpsPrefs.h>
 #include <helpers/DynamicConfigSerializer.h>
+#ifdef APRSPH_PRIVACY_LAB
+#include <helpers/ui/aprsph/PrivacyLock.h>
+#endif
 
 #define TELEM_MODE_DENY            0
 #define TELEM_MODE_ALLOW_FLAGS     1     // use contact.flags
@@ -79,6 +82,11 @@ public:
 #ifdef APRSPH_T114_UI
   struct FieldProfile { uint32_t khz=0; float bw=0; uint8_t sf=0,cr=0; char name[32]={}; };
   FieldProfile ap_field_profiles[3];
+#ifdef APRSPH_PRIVACY_LAB
+  AprsphPrivacy::Config privacy;
+  uint8_t ap_pin_input=0; // standard, multi-tap, Morse
+  uint8_t ap_pin_manual=0; // explicit lock survives reboot
+#endif
   uint8_t aprsph_portrait = 0;
   uint8_t aprsph_clock_12h = 0;
   uint8_t aprsph_fav_kind[4] = {};
@@ -321,6 +329,11 @@ private:
     def("ap_m_gap", _parent->ap_m_gap);
     def("ap_m_live", _parent->ap_m_live);
     def("ap_m_rhythm", _parent->ap_m_rhythm);
+#ifdef APRSPH_PRIVACY_LAB
+    def("ap_privacy", (void*)&_parent->privacy, sizeof(_parent->privacy));
+    def("ap_pin_input", _parent->ap_pin_input);
+    def("ap_pin_manual", _parent->ap_pin_manual);
+#endif
 #endif
   	def("auto_off", _parent->ui_auto_off_delay);
   	def("bl_dly", _parent->ui_backlight_delay);

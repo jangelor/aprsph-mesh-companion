@@ -14,6 +14,9 @@ static constexpr ColorVal UI_GOOD=3, UI_BAD=5, UI_ACCENT=2;
 #endif
 #include "../aprsph/CompanionInput.h"
 #include "../aprsph/FieldSetup.h"
+#ifdef APRSPH_PRIVACY_LAB
+#include "../aprsph/PrivacyTaps.h"
+#endif
 #if defined(NRF52_PLATFORM)
 // The nRF52 user switch is active-low. ISR only records level and RTC1 counter.
 // The framework sets GPIOTE priority 3; do not call any FreeRTOS APIs here.
@@ -2015,7 +2018,13 @@ class AprsphQuickScreen : public UIScreen {
   void fieldBack(Menu m){menu=m;row=0;reviewReady=false;}
   unsigned row=0;
   unsigned items() const {
-    switch(menu){case ROOT:return 7;case FIELD:return 6;case PROFILE_LIST:return 4;case PROFILE_ACTION:return 4;case PROFILE_SAVE:case LOCATION_SAVE:case SHARE_SAVE:return 2;case LOCATION:return 5;case LAT_EDIT:case LON_EDIT:return 5;case NAME_EDIT:return 16;case NAME_MORSE:return 1;case RF_CUSTOM:return 6;case RF_FREQ:return 6;
+    switch(menu){case ROOT:
+#ifdef APRSPH_PRIVACY_LAB
+      return 8;
+#else
+      return 7;
+#endif
+case FIELD:return 6;case PROFILE_LIST:return 4;case PROFILE_ACTION:return 4;case PROFILE_SAVE:case LOCATION_SAVE:case SHARE_SAVE:return 2;case LOCATION:return 5;case LAT_EDIT:case LON_EDIT:return 5;case NAME_EDIT:return 16;case NAME_MORSE:return 1;case RF_CUSTOM:return 6;case RF_FREQ:return 6;
       case NAME_CHAR:return strlen(nameChars(nameGroup))+1;
       case NAME_SAVE:case RADIO_SAVE:return 2;
       case RF_PRESET:return AprsphField::presetCount+2;
@@ -2048,7 +2057,11 @@ class AprsphQuickScreen : public UIScreen {
 #ifdef APRSPH_OLED_UI
     if(menu==SETTINGS && i>=5)++i;
 #endif
-    if(menu==ROOT){switch(i){case 0:snprintf(b,n,"New message");break;case 1:snprintf(b,n,"Inbox / reply");break;case 2:snprintf(b,n,"Outbox (%u)",(unsigned)the_mesh.outboxCount()+the_mesh.groupOutboxCount());break;case 3:snprintf(b,n,"Tools / settings");break;case 4:snprintf(b,n,"Favorites");break;case 5:snprintf(b,n,"Field Setup");break;} }
+    if(menu==ROOT){switch(i){case 0:snprintf(b,n,"New message");break;case 1:snprintf(b,n,"Inbox / reply");break;case 2:snprintf(b,n,"Outbox (%u)",(unsigned)the_mesh.outboxCount()+the_mesh.groupOutboxCount());break;case 3:snprintf(b,n,"Tools / settings");break;case 4:snprintf(b,n,"Favorites");break;case 5:snprintf(b,n,"Field Setup");break;
+#ifdef APRSPH_PRIVACY_LAB
+      case 6:snprintf(b,n,"Security");break;
+#endif
+      } }
     else if(menu==FIELD){auto p=the_mesh.getNodePrefs();if(i==0)snprintf(b,n,"Name: %s",p->node_name);else if(i==1)snprintf(b,n,"RF %.3f MHz",p->freq);else if(i==2)snprintf(b,n,"TX: %d dBm%s",p->tx_power_dbm,fieldV4?" chip":"");else if(i==3)snprintf(b,n,"Saved RF profiles");else if(i==4)snprintf(b,n,"Location");}
     else if(menu==PROFILE_LIST){const auto& p=the_mesh.getNodePrefs()->ap_field_profiles[i];if(p.name[0])snprintf(b,n,"%.20s%s",p.name,profileValid(i)?"":" (empty)");else snprintf(b,n,"Profile %u%s",i+1,profileValid(i)?"":" (empty)");}
     else if(menu==PROFILE_ACTION){const char* l[]={"Review / apply","Save current RF","Rename profile"};snprintf(b,n,"%s",l[i]);}
@@ -2119,7 +2132,11 @@ public:
     if(c==KEY_PREV||c==KEY_LEFT){row=(row+n-1)%n;reviewReady=false;return true;}
     if(c!=KEY_ENTER)return false;
     if(row==n-1){back();return true;}
-    if(menu==ROOT){if(row==0)task->openQuickMsgs();else if(row==1)task->openInbox();else if(row==4)task->openFavorites();else if(row==5)fieldBack(FIELD);else {menu=row==2?OUTBOX:SETTINGS;row=0;}}
+    if(menu==ROOT){if(row==0)task->openQuickMsgs();else if(row==1)task->openInbox();else if(row==4)task->openFavorites();else if(row==5)fieldBack(FIELD);
+#ifdef APRSPH_PRIVACY_LAB
+      else if(row==6)task->openPrivacy();
+#endif
+      else {menu=row==2?OUTBOX:SETTINGS;row=0;}}
     else if(menu==FIELD){if(row==0){profileRename=false;strncpy(nameDraft,the_mesh.getNodePrefs()->node_name,sizeof(nameDraft)-1);nameDraft[31]=0;nameUpper=false;fieldBack(NAME_EDIT);}else if(row==1)fieldBack(RF_PRESET);else if(row==2)fieldBack(POWER);else if(row==3)fieldBack(PROFILE_LIST);else if(row==4){loadLocation();fieldBack(LOCATION);}}
     else if(menu==PROFILE_LIST){profileSlot=row;fieldBack(PROFILE_ACTION);}
     else if(menu==PROFILE_ACTION){if(row==0){if(!profileValid(profileSlot)){task->showAlert("Empty profile",1500);return true;}const auto& p=the_mesh.getNodePrefs()->ap_field_profiles[profileSlot];loadCustomRF();customRF.khz=p.khz;customRF.bw=p.bw;customRF.sf=p.sf;customRF.cr=p.cr;profileApply=true;savePower=false;fieldBack(RADIO_SAVE);row=1;}else if(row==1){loadCustomRF();fieldBack(PROFILE_SAVE);row=1;}else if(row==2){auto& p=the_mesh.getNodePrefs()->ap_field_profiles[profileSlot];if(p.name[0]){strncpy(nameDraft,p.name,31);nameDraft[31]=0;}else snprintf(nameDraft,sizeof(nameDraft),"Profile %u",profileSlot+1);profileRename=true;nameUpper=false;fieldBack(NAME_EDIT);}}
@@ -2155,6 +2172,152 @@ public:
   }
 };
 
+#ifdef APRSPH_PRIVACY_LAB
+// A separate screen, with no access to ordinary shortcuts or message rendering.
+class AprsphPrivacyScreen : public UIScreen {
+  UITask* task;
+  enum Mode {MENU,NEW_PIN,CONFIRM_PIN,UNLOCK,AUTH_CHANGE,AUTH_OFF,AUTH_MODE} mode=MENU;
+  unsigned row=0, len=0, firstLen=0;
+  char pin[9]={},first[9]={};
+  bool cw=false, multi=false, rendered=false;
+  AprsphPrivacy::PinTaps pinTaps;
+  static const char* inputLabel(unsigned m){return m==1?"Multi-tap":m==2?"Morse":"Standard";}
+  void setInput(unsigned m){cw=m==2;multi=m==1;pinTaps.reset();decoder.setStrictPIN();row=0;rendered=false;}
+  void preferredInput(){setInput(the_mesh.getNodePrefs()->ap_pin_input);}
+  void cyclePreferred(){auto& v=the_mesh.getNodePrefs()->ap_pin_input;uint8_t old=v;v=v<2?v+1:0;
+    if(!the_mesh.savePrefsChecked()){v=old;info("Save failed");}else info(inputLabel(v));}
+  AprsphMorseKey decoder;
+  const char* notice=nullptr; uint32_t noticeAt=0;
+  void info(const char* s){notice=s;noticeAt=millis();}
+  void erase(){if(len)pin[--len]=0;}
+  void clearEntry(){AprsphPrivacy::wipe(pin,sizeof(pin));len=0;setInput(0);}
+  void clearAll(){clearEntry();AprsphPrivacy::wipe(first,sizeof(first));firstLen=0;notice=nullptr;}
+  void beginEntry(Mode m){clearEntry();mode=m;notice=nullptr;preferredInput();}
+  void append(char c){if(len<8){pin[len++]=c;pin[len]=0;}else info("PIN full");}
+  void submit(){
+    if(!rendered||!AprsphPrivacy::validPIN(pin,len)){info("Enter 4-8 digits");return;}
+    if(mode==NEW_PIN){memcpy(first,pin,len);firstLen=len;beginEntry(CONFIRM_PIN);return;}
+    if(mode==CONFIRM_PIN){
+      if(firstLen!=len||!AprsphPrivacy::equal((uint8_t*)first,(uint8_t*)pin,len)){clearAll();mode=NEW_PIN;info("PINs differ; retry");return;}
+      bool ok=the_mesh.privacySetPIN(pin,len);clearAll();mode=MENU;
+      if(the_mesh.privacyLocked()){task->lockPrivacy();return;}
+      info(ok?"PIN saved":"Save failed");return;
+    }
+    if(the_mesh.privacyWait()||the_mesh.privacyFault()){clearEntry();info("Try later");return;}
+    const Mode prior=mode;const bool ok=the_mesh.privacyVerify(pin,len);clearAll();
+    if(!ok){task->lockPrivacy();mode=UNLOCK;info("Incorrect PIN");return;}
+    if(prior==UNLOCK){task->unlockPrivacy();return;}
+    if(prior==AUTH_CHANGE){beginEntry(NEW_PIN);return;}
+    if(prior==AUTH_MODE){bool ok=the_mesh.privacyToggleMode();mode=MENU;
+      if(the_mesh.privacyLocked()){task->lockPrivacy();return;}
+      info(ok?(the_mesh.privacyConnectedHold()?"Connected session":the_mesh.privacyScreenOnly()?"Screen lock set":"Privacy lock set"):"Save failed");return;}
+    if(prior==AUTH_OFF){bool off=the_mesh.privacyDisable();mode=MENU;if(the_mesh.privacyLocked()){task->lockPrivacy();return;}info(off?"Protection off":"Save failed");}
+  }
+public:
+  explicit AprsphPrivacyScreen(UITask* t):task(t){decoder.setStrictPIN();}
+  void openMenu(){the_mesh.privacyCancelAuthorization();clearAll();mode=MENU;}
+  void openUnlock(){clearAll();mode=UNLOCK;preferredInput();}
+  void discard(){the_mesh.privacyCancelAuthorization();clearAll();mode=MENU;}
+  bool isMorse()const{return cw&&mode!=MENU;}
+  bool isMulti()const{return multi&&mode!=MENU;}
+  int pollMulti(bool pressed,uint32_t now,bool screenOn){
+    if(the_mesh.privacyWait()||the_mesh.privacyFault()){pinTaps.reset();return 0;}
+    int ev=pinTaps.poll(pressed,now,screenOn);
+    if(ev>=1&&ev<=10)append(ev==10?'0':char('0'+ev));
+    else if(ev==AprsphPrivacy::PinTaps::SUBMIT)submit();
+    else if(ev==AprsphPrivacy::PinTaps::MENU){setInput(0);row=10;}
+    else if(ev==AprsphPrivacy::PinTaps::INVALID)info("Max 10 taps");
+    return ev;
+  }
+  bool quickGesture(int g){
+    if(mode==MENU||cw||multi||the_mesh.privacyWait()||the_mesh.privacyFault())return false;
+    if(g==3){submit();return true;}
+    if(g==4){erase();return true;}
+    if(g==5){setInput(1);return true;}
+    return false;
+  }
+  bool deferMorseFrame()const{return isMorse()&&decoder.deferFrame();}
+  void recoverMorseInput(){decoder.setStrictPIN();info("Retry digit");}
+  int pollMorse(bool pressed,uint32_t now,bool screenOn){
+    if(the_mesh.privacyWait()||the_mesh.privacyFault()){decoder.setStrictPIN();return 0;}
+    int ev=decoder.poll(pressed,now,screenOn);
+    if(ev==AprsphMorseKey::CONTROL){int v=decoder.commit();if(v>='0'&&v<='9')append((char)v);else if(v==AprsphMorseKey::INVALID)info("Retry digit");setInput(0);row=10;}
+    else if(ev==AprsphMorseKey::ERASE)erase();
+    else if(ev==AprsphMorseKey::INVALID)info("Retry digit");
+    else if(ev>='0'&&ev<='9')append((char)ev);
+    return ev;
+  }
+  int render(DisplayDriver& d)override{
+    d.setTextSize(1);d.setColor(UIColor::primary_txt);
+    if(mode==MENU){
+      const bool en=the_mesh.privacyEnabled();char a[32];unsigned sec=the_mesh.privacyAutoSeconds();
+      if(sec)snprintf(a,sizeof(a),"Auto-lock: %us",sec);else snprintf(a,sizeof(a),"Auto-lock: manual");
+      char input[32];snprintf(input,sizeof(input),"Input: %s",inputLabel(the_mesh.getNodePrefs()->ap_pin_input));
+      const char* choices[]={en?"Lock now":"Enable / set PIN",en?"Change PIN":"Protection OFF",a,
+        !en||the_mesh.privacyConnectedHold()?"Mode: Connected":the_mesh.privacyScreenOnly()?"Mode: Screen only":"Mode: Full privacy",en?"Disable protection":"No PIN enrolled",input,"Back"};
+      d.drawTextCentered(d.width()/2,0,"Security");unsigned firstRow=row>=3?row-2:0;
+      for(unsigned i=firstRow;i<7&&i<firstRow+3;++i)aprsphListRow(d,12+(i-firstRow)*12,choices[i],i==row);
+      if(notice&&millis()-noticeAt<2000)d.drawTextEllipsized(0,d.height()-12,d.width(),notice);else aprsphListFooter(d);
+      rendered=true;return 250;
+    }
+    const char* title=mode==UNLOCK?(the_mesh.privacyScreenOnly()?"SCREEN LOCKED":"PRIVACY LOCKED"):mode==NEW_PIN?"New PIN (4-8)":mode==CONFIRM_PIN?"Repeat PIN":"Current PIN";
+    d.drawTextCentered(d.width()/2,0,(mode==UNLOCK&&the_mesh.privacyConnectedHold())?the_mesh.privacyBondStatus():title);
+    if(the_mesh.privacyFault()&&the_mesh.privacyLocked()){d.drawTextCentered(d.width()/2,20,"Storage error");d.drawTextCentered(d.width()/2,35,"Recovery required");return 500;}
+    unsigned wait=the_mesh.privacyWait();if(wait){char b[32];snprintf(b,sizeof(b),"Retry in %us",wait);d.drawTextCentered(d.width()/2,22,b);return 250;}
+    char mask[10];memset(mask,'*',len);mask[len]=0;char b[40];snprintf(b,sizeof(b),"%s (%u)",mask,len);d.drawTextCentered(d.width()/2,13,b);
+    if(cw){d.drawTextCentered(d.width()/2,27,"CW digits only");d.drawTextCentered(d.width()/2,40,"Hold 1.5s: menu");}
+    else if(multi){d.drawTextCentered(d.width()/2,24,"1-9 taps; 10=0");d.drawTextCentered(d.width()/2,36,"Pause between digits");d.drawTextCentered(d.width()/2,48,"Hold:OK 2s:Menu");}
+    else{const char* labels[]={"Submit","Delete","Morse input","Clear","Back","Multi-tap"};if(row<10)snprintf(b,sizeof(b),"<  %u  >",row);else snprintf(b,sizeof(b),"< %s >",labels[row-10]);d.drawTextCentered(d.width()/2,28,b);d.drawTextCentered(d.width()/2,42,"1/2 Move Hold:OK");d.drawTextCentered(d.width()/2,52,"3:OK 4:Del 5:Tap");}
+    if(notice&&millis()-noticeAt<2000)d.drawTextEllipsized(0,d.height()-10,d.width(),notice);
+    rendered=true;return 250;
+  }
+  bool handleInput(char c)override{
+    if(the_mesh.privacyFault()&&the_mesh.privacyLocked())return true;
+    if(the_mesh.privacyWait())return true;
+    if(mode==MENU){
+      if(c==KEY_SELECT||c==KEY_CANCEL){discard();task->openAprsphQuick();return true;}
+      if(c==KEY_NEXT)row=(row+1)%7;else if(c==KEY_PREV)row=(row+6)%7;
+      else if(c==KEY_ENTER&&rendered){
+        if(row==0){if(the_mesh.privacyEnabled()){the_mesh.privacyManualLock();task->lockPrivacy();}else beginEntry(NEW_PIN);}
+        else if(row==1&&the_mesh.privacyEnabled())beginEntry(AUTH_CHANGE);
+        else if(row==2&&the_mesh.privacyEnabled()){if(!the_mesh.privacyCycleAuto()){if(the_mesh.privacyLocked())task->lockPrivacy();else info("Save failed");}}
+        else if(row==3&&the_mesh.privacyEnabled()){
+          bool ok=the_mesh.privacyToggleMode();
+          if(the_mesh.privacyLocked()){task->lockPrivacy();return true;}
+          info(ok?(the_mesh.privacyConnectedHold()?"Connected mode":the_mesh.privacyScreenOnly()?"Screen only":"Full privacy"):"Save failed");
+        }
+        else if(row==4&&the_mesh.privacyEnabled())beginEntry(AUTH_OFF);
+        else if(row==5)cyclePreferred();
+        else if(row==6){discard();task->openAprsphQuick();}
+      }return true;
+    }
+    if(c==KEY_SELECT||c==KEY_CANCEL){if(mode==UNLOCK){clearEntry();}else openMenu();return true;}
+    if(c==KEY_NEXT)row=(row+1)%16;else if(c==KEY_PREV)row=(row+15)%16;
+    else if(c==KEY_ENTER&&rendered){
+      if(row<10)append('0'+row);else if(row==10)submit();else if(row==11)erase();else if(row==12){setInput(2);notice=nullptr;}
+      else if(row==13)clearEntry();else if(row==14){if(mode==UNLOCK)clearEntry();else openMenu();}else if(row==15){setInput(1);notice=nullptr;}
+    }return true;
+  }
+};
+void UITask::openPrivacy(){
+  if(::the_mesh.privacyLocked()){lockPrivacy();return;}
+  static_cast<AprsphPrivacyScreen*>(privacy_screen)->openMenu();privacy_activity=millis();setCurrScreen(privacy_screen);_alert_expiry=0;
+}
+void UITask::lockPrivacy(){
+  ::the_mesh.privacyLock();if(!::the_mesh.privacyLocked()||!privacy_screen)return;
+  aprsphMorseCaptureStop();aprsphTaps=Alpha4Taps();
+  static_cast<AprsphPrivacyScreen*>(privacy_screen)->openUnlock();
+  _alert_expiry=0;memset(_alert,0,sizeof(_alert));curr=privacy_screen;_next_refresh=0;
+  // Blank sensitive pixels immediately, including when the screen was asleep.
+  if(_display){if(!_display->isOn())_display->turnOn(_node_prefs->ui_max_partial);_display->startFrame();privacy_screen->render(*_display);_display->endFrame();}
+  _auto_off=millis()+_node_prefs->ui_auto_off_delay*1000;
+}
+void UITask::unlockPrivacy(){
+  ::the_mesh.privacyUnlock();if(::the_mesh.privacyLocked())return;
+  static_cast<AprsphPrivacyScreen*>(privacy_screen)->discard();privacy_activity=millis();_alert_expiry=0;
+  aprsphTaps=Alpha4Taps();gotoHomeScreen();_next_refresh=0;
+}
+#endif
 void UITask::toggleAprsphPortrait(){
 #ifdef APRSPH_OLED_UI
   return;
@@ -2334,12 +2497,22 @@ void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* no
 #ifdef APRSPH_T114_UI
   aprsph_quick = new AprsphQuickScreen(this);
   quick_messages = new QuickMessagesScreen(this);
+#ifdef APRSPH_PRIVACY_LAB
+  privacy_screen = new AprsphPrivacyScreen(this);
+  privacy_activity=millis();
+#endif
 #endif
   msg_preview = new MsgPreviewScreen(this, &rtc_clock);
   setCurrScreen(splash);
+#ifdef APRSPH_PRIVACY_LAB
+  if(::the_mesh.privacyLocked())lockPrivacy();
+#endif
 }
 
 void UITask::showAlert(const char* text, int duration_millis) {
+#ifdef APRSPH_PRIVACY_LAB
+  if(::the_mesh.privacyLocked()||curr==privacy_screen)return;
+#endif
   strcpy(_alert, text);
   _alert_expiry = millis() + duration_millis;
 }
@@ -2380,6 +2553,9 @@ void UITask::onMessageRecv(mesh::Packet *pkt, const ContactInfo &from, uint8_t t
   uint8_t path_count = pkt->isRouteFlood() ? pkt->getPathHashCount() : 0xFF;
 #ifdef APRSPH_T114_UI
   if (quick_messages) static_cast<QuickMessagesScreen*>(quick_messages)->addDirect(from,text);
+#ifdef APRSPH_PRIVACY_LAB
+  if(::the_mesh.privacyLocked()||curr==privacy_screen)return;
+#endif
 #endif
   ((MsgPreviewScreen *) msg_preview)->addPreview(path_count, from.name, text);
 #ifdef APRSPH_T114_UI
@@ -2410,6 +2586,9 @@ void UITask::onChannelMessageRecv(mesh::Packet *pkt, ChannelDetails& channel_det
   uint8_t path_count = pkt->isRouteFlood() ? pkt->getPathHashCount() : 0xFF;
 #ifdef APRSPH_T114_UI
   if (quick_messages) static_cast<QuickMessagesScreen*>(quick_messages)->addChannel(channel_details,text);
+#ifdef APRSPH_PRIVACY_LAB
+  if(::the_mesh.privacyLocked()||curr==privacy_screen)return;
+#endif
 #endif
   ((MsgPreviewScreen *) msg_preview)->addPreview(path_count, channel_details.name, text);
 #ifdef APRSPH_T114_UI
@@ -2435,6 +2614,9 @@ void UITask::onChannelMessageRecv(mesh::Packet *pkt, ChannelDetails& channel_det
 
 void UITask::onQueueSizeChanged(int msgcount) {
   _msgcount = msgcount;
+#ifdef APRSPH_PRIVACY_LAB
+  if(::the_mesh.privacyLocked()||curr==privacy_screen)return;
+#endif
   if (msgcount == 0) {
 #ifdef APRSPH_T114_UI
     if(curr==quick_messages || curr==aprsph_quick) return;
@@ -2484,6 +2666,9 @@ void UITask::userLedHandler() {
 }
 
 void UITask::setCurrScreen(UIScreen* c) {
+#ifdef APRSPH_PRIVACY_LAB
+  if(::the_mesh.privacyLocked()&&privacy_screen)c=privacy_screen;
+#endif
 #ifdef APRSPH_T114_UI
   if(c==home && home)static_cast<HomeScreen*>(home)->resetDashboard();
 #endif
@@ -2529,6 +2714,20 @@ bool UITask::isButtonPressed() const {
 }
 
 void UITask::loop() {
+#ifdef APRSPH_PRIVACY_LAB
+  if(::the_mesh.privacyLocked()&&curr!=privacy_screen)lockPrivacy();
+  if(::the_mesh.privacyTryBondUnlock()){
+    unlockPrivacy();
+    // Wake an asleep screen so a successful phone unlock is visible.
+    checkDisplayOn(0);_next_refresh=0;
+  }
+  if(!::the_mesh.privacyLocked()&&::the_mesh.privacyEnabled()){
+    // Use the same live bonded authentication proof for auto-unlock and timer hold.
+    if(isButtonPressed()||::the_mesh.privacyPhonePresent())privacy_activity=millis();
+    unsigned sec=::the_mesh.privacyAutoSeconds();
+    if(sec&&millis()-privacy_activity>=sec*1000UL)lockPrivacy();
+  }
+#endif
 #ifdef APRSPH_T114_UI
   if(quick_messages)static_cast<QuickMessagesScreen*>(quick_messages)->pollInboxStorage();
 #endif
@@ -2575,8 +2774,14 @@ void UITask::loop() {
   auto* qm=static_cast<QuickMessagesScreen*>(quick_messages);
   auto* fq=static_cast<AprsphQuickScreen*>(aprsph_quick);
   const bool fieldCW=curr==aprsph_quick&&fq&&fq->isMorse();
+#ifdef APRSPH_PRIVACY_LAB
+  auto* ps=static_cast<AprsphPrivacyScreen*>(privacy_screen);
+  const bool privacyCW=curr==privacy_screen&&ps&&ps->isMorse();
+  auto cwActive=[&](){return privacyCW?(curr==privacy_screen&&ps->isMorse()):fieldCW?(curr==aprsph_quick&&fq->isMorse()):(curr==quick_messages&&qm&&qm->isMorse());};
+#else
   auto cwActive=[&](){return fieldCW?fq->isMorse():(qm&&qm->isMorse());};
-  if(fieldCW||(curr==quick_messages&&qm&&qm->isMorse())){
+#endif
+  if(cwActive()){
     aprsphTaps=Alpha4Taps();
     aprsphMorseCaptureStart();
     uint32_t now;bool pressed,overflow;
@@ -2585,7 +2790,11 @@ void UITask::loop() {
     // Drain all due decoder events at each captured timestamp, not at render time.
     auto feed=[&](bool level,uint32_t when)->bool{
       for(unsigned i=0;i<5&&cwActive();++i){
-        const int ev=(fieldCW?fq->pollMorse(level,when,_display&&_display->isOn()):qm->pollMorse(level,when,_display&&_display->isOn()));
+        const int ev=(
+#ifdef APRSPH_PRIVACY_LAB
+          privacyCW?ps->pollMorse(level,when,_display&&_display->isOn()):
+#endif
+          fieldCW?fq->pollMorse(level,when,_display&&_display->isOn()):qm->pollMorse(level,when,_display&&_display->isOn()));
         if(ev==AprsphMorseKey::DOWN){checkDisplayOn(0);_alert_expiry=0;}
         if(ev||level)_auto_off=millis()+_node_prefs->ui_auto_off_delay*1000;
         if(ev)_next_refresh=0;
@@ -2596,6 +2805,9 @@ void UITask::loop() {
     };
     if(overflow){
       // Never decode a partial stream after overflow. Keep already typed text.
+#ifdef APRSPH_PRIVACY_LAB
+      if(privacyCW)ps->recoverMorseInput();else
+#endif
       if(fieldCW)fq->recoverMorseInput();else qm->recoverMorseInput();morseReplay.reset(pressed,now);
       showAlert("Input overrun; retry letter",1800);forceFrame=true;_next_refresh=0;
       feed(pressed,now);
@@ -2607,11 +2819,32 @@ void UITask::loop() {
       // Poll physical level too: catches a missing IRQ transition, and advances timers.
       if(cwActive())morseReplay.edge(pressed,now,feed);
     }
-    morseDeferFrame=cwActive()&&_display&&_display->isOn()&&!forceFrame&&(pressed||(fieldCW?fq->deferMorseFrame():qm->deferMorseFrame()));
+    morseDeferFrame=cwActive()&&_display&&_display->isOn()&&!forceFrame&&(pressed||(
+#ifdef APRSPH_PRIVACY_LAB
+      privacyCW?ps->deferMorseFrame():
+#endif
+      fieldCW?fq->deferMorseFrame():qm->deferMorseFrame()));
     if(!cwActive())aprsphMorseCaptureStop();
   }else{
     aprsphMorseCaptureStop();
+#ifdef APRSPH_PRIVACY_LAB
+  if(curr==privacy_screen&&ps&&ps->isMulti()){
+    aprsphTaps=Alpha4Taps();
+    const bool pressed=user_btn.isPressed();
+    const bool wasOn=_display&&_display->isOn();
+    const int ev=ps->pollMulti(pressed,millis(),wasOn);
+    if(ev||(pressed&&!wasOn)){checkDisplayOn(0);_next_refresh=0;}
+    else if(pressed)_auto_off=millis()+_node_prefs->ui_auto_off_delay*1000UL;
+  }else{
+#endif
   const int gesture=aprsphTaps.poll(user_btn.isPressed(),millis());
+#ifdef APRSPH_PRIVACY_LAB
+  if(curr==privacy_screen){
+    if(gesture==1)c=checkDisplayOn(KEY_NEXT);else if(gesture==2)c=checkDisplayOn(KEY_PREV);
+    else if(gesture==Alpha4Taps::HOLD)c=checkDisplayOn(KEY_ENTER);
+    else if(gesture>=3&&checkDisplayOn(KEY_ENTER)){if(!ps->quickGesture(gesture))c=KEY_CANCEL;else _next_refresh=0;}
+  }else
+#endif
   if(gesture==1)c=checkDisplayOn(KEY_NEXT);
   else if(gesture==2)c=checkDisplayOn(KEY_PREV);
   else if(gesture==Alpha4Taps::HOLD){if(millis()-ui_started_at<8000UL)c=handleLongPress(KEY_ENTER);else c=checkDisplayOn(KEY_ENTER);}
@@ -2626,6 +2859,9 @@ void UITask::loop() {
       else if(curr!=quick_messages&&curr!=aprsph_quick){_alert_expiry=0;if(action==0)openAprsphLink();else if(action==1)openAprsphAdvert();else if(action==3)openFavorites();else if(action==4)openInbox();else if(action==5)openAprsphQuick();}}
 
   }
+#ifdef APRSPH_PRIVACY_LAB
+  }
+#endif
   }
 #elif defined(PIN_USER_BTN)
   int ev = user_btn.check();
@@ -2829,6 +3065,9 @@ char UITask::checkDisplayOn(char c) {
 }
 
 char UITask::handleLongPress(char c) {
+#ifdef APRSPH_PRIVACY_LAB
+  if(::the_mesh.privacyLocked()||curr==privacy_screen)return checkDisplayOn(c);
+#endif
   if (millis() - ui_started_at < 8000) {   // long press in first 8 seconds since startup -> CLI/rescue
     the_mesh->enterCLIRescue();
     c = 0;   // consume event

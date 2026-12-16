@@ -25,9 +25,28 @@ private:
   };
 
   bool _enabled = false;
+#ifdef APRSPH_PRIVACY_LAB
+  bool _privacyBlocked=false, _privacyWasEnabled=false, _privacyGate=false;
+  bool _privacyWas[MAX_INTERFACES]={};
+#endif
   RegisteredInterface _interfaces[MAX_INTERFACES] = {};
 
 public:
+#ifdef APRSPH_PRIVACY_LAB
+  void privacyGate(bool gate){_privacyGate=gate;}
+  void privacySuspend(bool boot=false){
+    if(_privacyBlocked)return;
+    _privacyBlocked=true;_privacyWasEnabled=boot||_enabled;
+    for(unsigned i=0;i<MAX_INTERFACES;++i){auto& v=_interfaces[i];_privacyWas[i]=v.instance&&(boot||v.instance->isEnabled());}
+    _enabled=false;
+    if(!boot)for(auto v:_interfaces)if(v.instance)v.instance->disable();
+  }
+  void privacyResume(){
+    if(!_privacyBlocked)return;
+    _privacyBlocked=false;_enabled=_privacyWasEnabled;
+    if(_enabled)for(unsigned i=0;i<MAX_INTERFACES;++i)if(_privacyWas[i]&&_interfaces[i].instance)_interfaces[i].instance->enable();
+  }
+#endif
   bool addInterface(InterfaceType type, BaseSerialInterface* iface) {
     // make sure an interface was provided
     if(iface == nullptr){
@@ -66,6 +85,9 @@ public:
   }
 
   void enableBluetooth() {
+#ifdef APRSPH_PRIVACY_LAB
+    if(_privacyBlocked)return;
+#endif
     for(auto iface : _interfaces){
       if(iface.instance && iface.type == InterfaceType::Bluetooth){
         iface.instance->enable();
@@ -81,6 +103,12 @@ public:
     }
   }
 
+  bool isBluetoothConnected() const {
+    if(!_enabled)return false;
+    for(const auto& iface:_interfaces)
+      if(iface.instance&&iface.type==InterfaceType::Bluetooth&&iface.instance->isEnabled()&&iface.instance->isConnected())return true;
+    return false;
+  }
   bool isBluetoothEnabled() {
     for(auto iface : _interfaces){
       if(iface.instance && iface.type == InterfaceType::Bluetooth){
@@ -92,6 +120,9 @@ public:
 
   // enable all interfaces
   void enable() override {
+#ifdef APRSPH_PRIVACY_LAB
+    if(_privacyBlocked)return;
+#endif
     _enabled = true;
     for(auto iface : _interfaces){
       if(iface.instance){
@@ -133,6 +164,9 @@ public:
 
   // loop all interfaces
   void loop() override {
+#ifdef APRSPH_PRIVACY_LAB
+    if(_privacyBlocked)return;
+#endif
     for(auto iface : _interfaces){
       if(iface.instance){
         iface.instance->loop();
@@ -158,6 +192,9 @@ public:
   }
 
   size_t writeFrame(const uint8_t src[], size_t len) override {
+#ifdef APRSPH_PRIVACY_LAB
+    if(_privacyGate)return 0;
+#endif
     // don't write when disabled or nothing provided
     if(!_enabled || len == 0){
       return 0;
@@ -178,6 +215,9 @@ public:
   }
 
   size_t checkRecvFrame(uint8_t dest[]) override {
+#ifdef APRSPH_PRIVACY_LAB
+    if(_privacyGate)return 0;
+#endif
     // don't read when disabled
     if(!_enabled){
       return 0;

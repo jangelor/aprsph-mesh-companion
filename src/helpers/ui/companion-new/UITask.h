@@ -88,6 +88,10 @@ class UITask : public AbstractUITask {
 #ifdef APRSPH_T114_UI
   UIScreen* aprsph_quick = nullptr;
   UIScreen* quick_messages = nullptr;
+#ifdef APRSPH_PRIVACY_LAB
+  UIScreen* privacy_screen=nullptr;
+  uint32_t privacy_activity=0;
+#endif
   bool aprsph_portrait=false;
 #endif
 
@@ -118,6 +122,11 @@ public:
   void gotoHomeScreen() { setCurrScreen(home); }
 #ifdef APRSPH_T114_UI
   void openAprsphQuick();
+#ifdef APRSPH_PRIVACY_LAB
+  void openPrivacy();
+  void lockPrivacy();
+  void unlockPrivacy();
+#endif
   void openAprsphLink();
   void openAprsphAdvert();
   bool aprsphPortrait() const { return aprsph_portrait; }

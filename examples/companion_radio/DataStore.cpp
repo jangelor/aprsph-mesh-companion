@@ -189,7 +189,67 @@ bool DataStore::saveMainIdentity(const mesh::LocalIdentity &identity) {
   return identity_store.save("_main", identity);
 }
 
+#ifdef APRSPH_PRIVACY_LAB
+#include <helpers/ui/aprsph/PrivacyRecord.h>
+namespace {
+using AprsphPrivacy::Record;
+static const char* const securitySlots[]={"/ap_sec0","/ap_sec1"};
+static bool readSecurity(DataStore& store,FILESYSTEM* fs,int slot,Record& r){
+  if(!fs->exists(securitySlots[slot]))return false;
+  File f=store.openRead(fs,securitySlots[slot]);
+  if(!f)return false;
+  bool ok=f.read(reinterpret_cast<uint8_t*>(&r),sizeof(r))==sizeof(r)&&f.available()==0;
+  f.close();return ok&&AprsphPrivacy::recordValid(r);
+}
+static int latestSecurity(DataStore& store,FILESYSTEM* fs,Record& latest){
+  Record a{},b{};
+  bool av=readSecurity(store,fs,0,a),bv=readSecurity(store,fs,1,b);
+  int slot=AprsphPrivacy::selectRecord(av,a,bv,b);
+  if(slot>=0)latest=slot==0?a:b;
+  AprsphPrivacy::wipe(&a,sizeof(a));AprsphPrivacy::wipe(&b,sizeof(b));return slot;
+}
+static Record securityFromPrefs(const NodePrefs& p){
+  Record r{};r.config=p.privacy;r.blePin=p.ble_pin;r.input=p.ap_pin_input;r.manual=p.ap_pin_manual;
+  return r;
+}
+static bool saveSecurity(DataStore& store,FILESYSTEM* fs,const NodePrefs& p){
+  Record old{},next=securityFromPrefs(p);
+  int slot=latestSecurity(store,fs,old);
+  if(slot>=0&&AprsphPrivacy::sameCredentials(old,next)){
+    AprsphPrivacy::wipe(&old,sizeof(old));AprsphPrivacy::wipe(&next,sizeof(next));return true;
+  }
+  // Do not occupy flash merely because a new, unconfigured node saves RF preferences.
+  if(slot<0&&!AprsphPrivacy::enabled(next.config)&&!next.blePin&&!next.input&&!next.manual &&
+     !fs->exists(securitySlots[0])&&!fs->exists(securitySlots[1]))return true;
+  next.generation=slot<0?1:old.generation+1;
+  next.checksum=AprsphPrivacy::recordChecksum(next);
+  bool ok=AprsphPrivacy::recordValid(next);
+  if(ok){
+    int target=slot==0?1:0;
+    File f=openWrite(fs,securitySlots[target]);
+    if(f){ok=f.write(reinterpret_cast<const uint8_t*>(&next),sizeof(next))==sizeof(next);f.close();}
+    else ok=false;
+    Record check{};
+    if(ok)ok=readSecurity(store,fs,target,check)&&memcmp(&check,&next,sizeof(next))==0;
+    AprsphPrivacy::wipe(&check,sizeof(check));
+  }
+  AprsphPrivacy::wipe(&old,sizeof(old));AprsphPrivacy::wipe(&next,sizeof(next));return ok;
+}
+static void loadSecurity(DataStore& store,FILESYSTEM* fs,NodePrefs& p){
+  Record r{};int slot=latestSecurity(store,fs,r);
+  if(slot>=0){
+    p.privacy=r.config;p.ble_pin=r.blePin;p.ap_pin_input=r.input;p.ap_pin_manual=r.manual;
+  }else if(fs->exists(securitySlots[0])||fs->exists(securitySlots[1])){
+    // Never silently disable an enrolled lock if both dedicated records are unreadable.
+    // Recover a valid legacy verifier if available; otherwise expose storage fault.
+    if(!AprsphPrivacy::valid(p.privacy))p.privacy.version=255;
+  }
+  AprsphPrivacy::wipe(&r,sizeof(r));
+}
+}
+#endif
 void DataStore::loadPrefs(NodePrefs& prefs) {
+  bool migrateLegacy=false;
   if (_fs->exists("/prefs.json")) {
     File file = openRead(_fs, "/prefs.json");
     if (file) {
@@ -198,10 +258,19 @@ void DataStore::loadPrefs(NodePrefs& prefs) {
     }
   } else if (_fs->exists("/new_prefs")) {
     loadPrefsInt("/new_prefs", prefs);
-    if (savePrefs(prefs) ) {                // save to new format
-      //_fs->remove("/new_prefs"); // remove old
+    migrateLegacy=true;
+  }
+#ifdef APRSPH_PRIVACY_LAB
+  // Always restore the independent credential record, even if general prefs
+  // are absent, truncated, or fail the text parser before the UI section.
+  loadSecurity(*this,_fs,prefs);
+  if(AprsphPrivacy::valid(prefs.privacy)||prefs.ble_pin){
+    if(!saveSecurity(*this,_fs,prefs)){
+      MESH_DEBUG_PRINTLN("APRSPH: credential record not verified");
     }
   }
+#endif
+  if(migrateLegacy)savePrefs(prefs);
 }
 
 void DataStore::loadPrefsInt(const char *filename, NodePrefs& _prefs) {
@@ -251,6 +320,9 @@ bool DataStore::savePrefs(NodePrefs& _prefs) {
   if (file) {
     bool success = _prefs.saveSerial(file);
     file.close();
+#ifdef APRSPH_PRIVACY_LAB
+    if(success)success=saveSecurity(*this,_fs,_prefs);
+#endif
     return success;
   }
   return false;

@@ -107,6 +107,10 @@ class MyMesh : public BaseChatMesh, public DataStoreHost {
     uint8_t count;
     uint32_t crc;
   } dm_saved{};
+#ifdef APRSPH_PRIVACY_LAB
+  bool _privacyLocked=false,_privacyFault=false,_privacyVerified=false;
+  uint32_t _privacyRetryStart=0,_privacyRetryDuration=0;
+#endif
   bool dm_journal_failed=false, dm_restored=false;
   uint32_t dm_write_after=0, dm_check_after=0;
   static uint32_t dmJournalCRC(const DMJournal& j);
@@ -135,6 +139,32 @@ public:
   const char *getNodeName();
   NodePrefs *getNodePrefs();
 #ifdef APRSPH_T114_UI
+#ifdef APRSPH_PRIVACY_LAB
+  bool privacyEnabled() const {return AprsphPrivacy::enabled(_prefs.privacy);}
+  bool privacyLocked() const {return _privacyLocked;}
+  bool privacyScreenOnly() const {return AprsphPrivacy::screenOnly(_prefs.privacy)&&!_privacyFault;}
+  bool privacyInterfacesBlocked() const {return _privacyLocked&&!privacyScreenOnly();}
+  bool privacyToggleMode();
+  bool privacyManualLock();
+  bool privacyTryBondUnlock();
+  bool privacyPhonePresent() const;
+  const char* privacyBondStatus() const;
+  // Compatibility recovery: Connected protects the local UI, while ordinary
+  // encrypted MeshCore app traffic is permitted just as in Screen mode.
+  // Full Privacy and storage faults still block the external interfaces.
+  bool privacyCommandsBlocked() const {return privacyInterfacesBlocked();}
+  bool privacyConnectedHold() const {return AprsphPrivacy::connectedHold(_prefs.privacy)&&!_privacyFault;}
+  bool privacyFault() const {return _privacyFault;}
+  unsigned privacyAutoSeconds() const {return AprsphPrivacy::autoSeconds(_prefs.privacy.autoIndex);}
+  unsigned privacyWait() const;
+  void privacyLock();
+  void privacyUnlock();
+  void privacyCancelAuthorization(){_privacyVerified=false;}
+  bool privacyVerify(const char* pin,unsigned len);
+  bool privacySetPIN(const char* pin,unsigned len);
+  bool privacyDisable();
+  bool privacyCycleAuto();
+#endif
   bool fieldSetName(const char* name);
   const char* fieldSetRadio(unsigned preset); // error or reboot
   const char* fieldSetRadioCustom(uint32_t khz,float bw,uint8_t sf,uint8_t cr);

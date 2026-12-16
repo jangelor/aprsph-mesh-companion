@@ -22,7 +22,45 @@
 // RX drain buffer size for overflow protection
 #define BLE_RX_DRAIN_BUF_SIZE      32
 
+#ifdef APRSPH_PRIVACY_LAB
+#include <helpers/ui/aprsph/PrivacyLock.h>
+#endif
 static SerialBLEInterface* instance = nullptr;
+#ifdef APRSPH_PRIVACY_LAB
+// Event state is updated by the BLE task; only fixed-width flags are shared.
+static volatile bool apPairRestricted=false,apStoredKey=false,apFreshPair=false,apBondSecured=false,apRejectedPair=false,apPairInProgress=false;
+static volatile uint16_t apPeerHandle=BLE_CONN_HANDLE_INVALID;
+void aprsphRestrictPairing(bool restrict){
+  apPairRestricted=restrict;
+  if(restrict&&apPairInProgress&&apPeerHandle!=BLE_CONN_HANDLE_INVALID){
+    apRejectedPair=true;sd_ble_gap_disconnect(apPeerHandle,BLE_HCI_REMOTE_USER_TERMINATED_CONNECTION);
+  }
+}
+// Use the same active peripheral connection as the working MeshCore UART.
+// A valid existing LTK or successful passkey authentication can establish
+// MITM encryption. Do not rely on duplicated raw-event bookkeeping or require
+// the bond to have been written to disk before granting local screen access.
+// This is Connected-mode convenience, not an exclusive enrolled-phone whitelist.
+static const char* livePhoneStatus(bool& trusted){
+  trusted=false;
+  const uint16_t handle=Bluefruit.connHandle();
+  if(handle==BLE_CONN_HANDLE_INVALID||!Bluefruit.connected(handle))return "Waiting for phone";
+  if(!instance||!instance->isConnected())return "BLE handshake";
+  ble_gap_conn_sec_t current={};
+  const bool ok=sd_ble_gap_conn_sec_get(handle,&current)==NRF_SUCCESS;
+  const bool live=handle==Bluefruit.connHandle()&&Bluefruit.connected(handle);
+  if(!ok||!live)return "BLE security pending";
+  trusted=AprsphPrivacy::livePhoneProof(instance->isConnected(),live,ok,current.sec_mode.sm,current.sec_mode.lv);
+  if(trusted)return "Phone authenticated";
+  return current.sec_mode.sm==1&&current.sec_mode.lv==2?"BLE auth level 2":"BLE not authenticated";
+}
+bool aprsphAuthenticatedBond(){
+  bool trusted=false;livePhoneStatus(trusted);return trusted;
+}
+const char* aprsphBondStatus(){
+  bool trusted=false;return livePhoneStatus(trusted);
+}
+#endif
 
 void SerialBLEInterface::onConnect(uint16_t connection_handle) {
   BLE_DEBUG_PRINTLN("SerialBLEInterface: connected handle=0x%04X", connection_handle);
@@ -48,6 +86,10 @@ void SerialBLEInterface::onSecured(uint16_t connection_handle) {
   BLE_DEBUG_PRINTLN("SerialBLEInterface: onSecured handle=0x%04X", connection_handle);
   if (instance) {
     if (instance->isValidConnection(connection_handle, true)) {
+#ifdef APRSPH_PRIVACY_LAB
+      // The stock transport is independent of screen auto-unlock.
+      // BLE UART retains its authenticated-encryption permissions.
+#endif
       instance->_isDeviceConnected = true;
       
       // Connection interval units: 1.25ms, supervision timeout units: 10ms
@@ -79,6 +121,9 @@ bool SerialBLEInterface::onPairingPasskey(uint16_t connection_handle, uint8_t co
   (void)connection_handle;
   (void)passkey;
   BLE_DEBUG_PRINTLN("SerialBLEInterface: pairing passkey request match=%d", match_request);
+#ifdef APRSPH_PRIVACY_LAB
+  if(apPairRestricted||apRejectedPair){if(instance)instance->disconnect();return false;}
+#endif
   return true;
 }
 
@@ -100,6 +145,52 @@ void SerialBLEInterface::onPairingComplete(uint16_t connection_handle, uint8_t a
 
 void SerialBLEInterface::onBLEEvent(ble_evt_t* evt) {
   if (!instance) return;
+#ifdef APRSPH_PRIVACY_LAB
+  const auto id=evt->header.evt_id;
+  const uint16_t h=evt->evt.common_evt.conn_handle;
+  if(id==BLE_GAP_EVT_CONNECTED){
+    apPeerHandle=h;apStoredKey=false;apFreshPair=false;apBondSecured=false;apRejectedPair=false;apPairInProgress=false;
+  }else if(h==apPeerHandle){
+    if(id==BLE_GAP_EVT_DISCONNECTED){
+      apPeerHandle=BLE_CONN_HANDLE_INVALID;apStoredKey=false;apFreshPair=false;apBondSecured=false;apRejectedPair=false;apPairInProgress=false;
+    }else if(id==BLE_GAP_EVT_SEC_PARAMS_REQUEST){
+      apFreshPair=true;apPairInProgress=true;apStoredKey=false;apBondSecured=false;
+      if(apPairRestricted){apRejectedPair=true;sd_ble_gap_disconnect(h,BLE_HCI_REMOTE_USER_TERMINATED_CONNECTION);}
+    }else if(id==BLE_GAP_EVT_SEC_INFO_REQUEST){
+      auto* conn=Bluefruit.Connection(h);
+      apStoredKey=!apFreshPair&&conn&&conn->bonded();
+    }else if(id==BLE_GAP_EVT_CONN_SEC_UPDATE){
+      const auto sec=evt->evt.gap_evt.params.conn_sec_update.conn_sec.sec_mode;
+      auto* conn=Bluefruit.Connection(h);
+      // The pinned stack sets bonded() when a saved key is loaded. A new
+      // pairing is tracked independently by SEC_PARAMS_REQUEST. Do not
+      // require a duplicate observation of SEC_INFO_REQUEST as well.
+      const bool bonded=conn&&conn->bonded();
+      // The stack processes saved-key requests before this raw event callback.
+      // A newly negotiated bond is accepted only on successful AUTH_STATUS below.
+      if(!apPairInProgress&&!apFreshPair&&bonded)apStoredKey=true;
+      apBondSecured=AprsphPrivacy::completedBondProof(conn!=nullptr,apStoredKey,
+        apPairInProgress,apRejectedPair,sec.sm==1&&sec.lv>=3);
+      // No forced disconnect on a transient or missing saved-bond proof.
+      // A missing proof leaves the local screen locked.
+      // Do not modify upstream transport readiness from this raw event hook.
+    }else if(id==BLE_GAP_EVT_AUTH_STATUS){
+      // BLESecurity has already saved the keys on successful AUTH_STATUS.
+      const auto& status=evt->evt.gap_evt.params.auth_status;
+      auto* conn=Bluefruit.Connection(h);
+      apStoredKey=!apRejectedPair&&status.auth_status==BLE_GAP_SEC_STATUS_SUCCESS&&
+        status.bonded&&conn&&conn->bonded();
+      apPairInProgress=false;
+      if(apStoredKey)apFreshPair=false;
+      if(apRejectedPair){
+        // Defensive cleanup if a rejected pairing nevertheless completed.
+        auto* conn=Bluefruit.Connection(h);
+        if(conn&&conn->bonded())conn->removeBondKey();
+        sd_ble_gap_disconnect(h,BLE_HCI_REMOTE_USER_TERMINATED_CONNECTION);
+      }
+    }
+  }
+#endif
   
   if (evt->header.evt_id == BLE_GAP_EVT_CONN_PARAM_UPDATE_REQUEST) {
     uint16_t conn_handle = evt->evt.gap_evt.conn_handle;
@@ -127,7 +218,8 @@ void SerialBLEInterface::begin(const char* prefix, char* name, uint32_t pin_code
   instance = this;
 
   char charpin[20];
-  snprintf(charpin, sizeof(charpin), "%lu", (unsigned long)pin_code);
+  // Bluefruit requires exactly six ASCII digits; preserve leading zeroes.
+  snprintf(charpin, sizeof(charpin), "%06lu", (unsigned long)pin_code);
   
   #ifdef DISABLE_BLE_LED  // use variant platformio.ini build_flags macro: -D DISABLE_BLE_LED
     Bluefruit.autoConnLed(false);  // false removes the automatic control of the LED by the Bluefruit library
