@@ -1,5 +1,13 @@
 #include "SerialBLEInterface.h"
 #include "esp_mac.h"
+#ifdef APRSPH_PRIVACY_LAB
+#include <atomic>
+// Callbacks run in the BLE task; screen policy runs in the application loop.
+static std::atomic<bool> apPhoneProof{false};
+void aprsphRestrictPairing(bool restrict){(void)restrict;} // Connected recovery policy: no extra pairing gate.
+bool aprsphAuthenticatedBond(){return apPhoneProof.load();}
+const char* aprsphBondStatus(){return aprsphAuthenticatedBond()?"Phone authenticated":"Connect phone / PIN";}
+#endif
 
 // See the following for generating UUIDs:
 // https://www.uuidgenerator.net/
@@ -82,6 +90,9 @@ void SerialBLEInterface::onAuthenticationComplete(esp_ble_auth_cmpl_t cmpl) {
     deviceConnected = true;
   } else {
     BLE_DEBUG_PRINTLN(" - SecurityCallback - Authentication Failure*");
+#ifdef APRSPH_PRIVACY_LAB
+    apPhoneProof.store(false);
+#endif
 
     //pServer->removePeerDevice(pServer->getConnId(), true);
     pServer->disconnect(pServer->getConnId());
@@ -96,6 +107,9 @@ void SerialBLEInterface::onConnect(BLEServer* pServer) {
 
 void SerialBLEInterface::onConnect(BLEServer* pServer, esp_ble_gatts_cb_param_t *param) {
   BLE_DEBUG_PRINTLN("onConnect(), conn_id=%d, mtu=%d", param->connect.conn_id, pServer->getPeerMTU(param->connect.conn_id));
+#ifdef APRSPH_PRIVACY_LAB
+  apPhoneProof.store(false);
+#endif
   last_conn_id = param->connect.conn_id;
 }
 
@@ -105,6 +119,9 @@ void SerialBLEInterface::onMtuChanged(BLEServer* pServer, esp_ble_gatts_cb_param
 
 void SerialBLEInterface::onDisconnect(BLEServer* pServer) {
   BLE_DEBUG_PRINTLN("onDisconnect()");
+#ifdef APRSPH_PRIVACY_LAB
+  apPhoneProof.store(false);
+#endif
   deviceConnected = false;
   if (_isEnabled) {
     adv_restart_time = millis() + ADVERT_RESTART_DELAY;
@@ -116,6 +133,12 @@ void SerialBLEInterface::onDisconnect(BLEServer* pServer) {
 void SerialBLEInterface::onWrite(BLECharacteristic* pCharacteristic, esp_ble_gatts_cb_param_t* param) {
   uint8_t* rxValue = pCharacteristic->getData();
   int len = pCharacteristic->getLength();
+#ifdef APRSPH_PRIVACY_LAB
+  // Only a valid protected RX write in the current ready BLE session can
+  // establish the screen-unlock proof. Raw connection or Wi-Fi is insufficient.
+  if(_isEnabled && deviceConnected && param && param->write.conn_id==last_conn_id && len>0 && len<=MAX_FRAME_SIZE)
+    apPhoneProof.store(true);
+#endif
 
   if (len > MAX_FRAME_SIZE) {
     BLE_DEBUG_PRINTLN("ERROR: onWrite(), frame too big, len=%d", len);
@@ -156,6 +179,9 @@ void SerialBLEInterface::enable() {
 }
 
 void SerialBLEInterface::disable() {
+#ifdef APRSPH_PRIVACY_LAB
+  apPhoneProof.store(false);
+#endif
   _isEnabled = false;
 
   BLE_DEBUG_PRINTLN("SerialBLEInterface::disable");
