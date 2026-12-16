@@ -611,9 +611,14 @@ bool MyMesh::filterRecvFloodPacket(mesh::Packet* packet) {
 
 // FAKETEC_RELAY_PERSIST_V055
 
-bool MyMesh::setAdHocRelayEnabled(bool enabled) {
+bool MyMesh::setAdHocRelayEnabled(bool enabled, uint32_t timeout_minutes) {
+  const bool timed = enabled && timeout_minutes != 0;
+  // A duration is meaningless when disabling, so it must never block a
+  // disable request; only validate it on the path that actually uses it.
+  if (timed && timeout_minutes > AdHocRelayTimeout::MAX_MINUTES) return false;
+
   if (isAdHocRelayRemembered()) {
-    uint8_t next = enabled ? 1 : 0;
+    uint8_t next = AdHocRelayTimeout::persistedState(enabled, timed);
 
     if (_prefs.adhoc_relay_last != next) {
       uint8_t old = _prefs.adhoc_relay_last;
@@ -627,6 +632,11 @@ bool MyMesh::setAdHocRelayEnabled(bool enabled) {
   }
 
   _ad_hoc_relay_enabled = enabled;
+  if (timed) {
+    _ad_hoc_relay_timeout.start(_ms->getMillis(), timeout_minutes);
+  } else {
+    _ad_hoc_relay_timeout.cancel();
+  }
   return true;
 }
 
@@ -635,8 +645,12 @@ bool MyMesh::setAdHocRelayRemember(bool enabled) {
   uint8_t old_state = _prefs.adhoc_relay_last;
 
   uint8_t next_policy = enabled ? 1 : 0;
-  uint8_t next_state =
-      enabled && _ad_hoc_relay_enabled ? 1 : 0;
+  // Enabling LAST while a timed session is running must persist OFF, for
+  // the same reason setAdHocRelayEnabled() does: see AdHocRelayTimeout::
+  // persistedState().
+  uint8_t next_state = enabled
+      ? AdHocRelayTimeout::persistedState(_ad_hoc_relay_enabled, _ad_hoc_relay_timeout.active())
+      : 0;
 
   if (old_policy == next_policy &&
       old_state == next_state) {
@@ -2420,6 +2434,14 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
     if (strcmp(command, "set relay on") == 0) {
       ok = setAdHocRelayEnabled(true);
 
+    } else if (strncmp(command, "set relay on ", 13) == 0) {
+      uint32_t minutes;
+      if (!AdHocRelayTimeout::parseMinutes(command + 13, minutes)) {
+        strcpy(reply, "Error: relay duration must be 1-1440 minutes");
+        return true;
+      }
+      ok = setAdHocRelayEnabled(true, minutes);
+
     } else if (strcmp(command, "set relay off") == 0) {
       ok = setAdHocRelayEnabled(false);
 
@@ -2432,7 +2454,7 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
     } else if (strcmp(command, "get relay") != 0 &&
                strcmp(command, "get relay.boot") != 0) {
 
-      strcpy(reply, "Usage: relay on/off; relay.boot off/last");
+      strcpy(reply, "Usage: relay on [minutes]/off; relay.boot off/last");
       return true;
     }
 
@@ -2445,6 +2467,10 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
         isAdHocRelayEnabled() ? "ON" : "OFF",
         isAdHocRelayRemembered() ? "LAST" : "OFF",
         _prefs.isRepeatEn() ? "ON" : "OFF");
+    if (_ad_hoc_relay_timeout.active()) {
+      sprintf(reply + strlen(reply), "; timeout %lus",
+          (unsigned long)_ad_hoc_relay_timeout.remainingSeconds(_ms->getMillis()));
+    }
 
     return true;
   }
@@ -3156,6 +3182,11 @@ void MyMesh::serviceOutboxV056() {
 }
 
 void MyMesh::loop() {
+  if (_ad_hoc_relay_timeout.expired(_ms->getMillis())) {
+    // Timed sessions are never persisted as ON, so no flash write is needed.
+    _ad_hoc_relay_enabled = false;
+    _ad_hoc_relay_timeout.cancel();
+  }
   BaseChatMesh::loop();
   serviceOutboxV056();
   // Distinguish a missing echo from a failed or still-queued transmission.

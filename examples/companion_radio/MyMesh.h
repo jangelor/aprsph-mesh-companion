@@ -27,6 +27,7 @@
 #endif
 
 #include "DataStore.h"
+#include "AdHocRelayTimeout.h"
 #include <helpers/CompanionNodePrefs.h>
 
 #include <RTClib.h>
@@ -224,7 +225,7 @@ public:
   uint8_t getChannelRelayStatus() const { return channel_relay_state; }
   uint32_t getChannelRelayStatusMs() const { return channel_relay_status_ms; }
   bool isAdHocRelayEnabled() const { return _ad_hoc_relay_enabled; }
-  bool setAdHocRelayEnabled(bool enabled);
+  bool setAdHocRelayEnabled(bool enabled, uint32_t timeout_minutes = 0);
   bool setAdHocRelayRemember(bool enabled);
 
   bool isAdHocRelayRemembered() const {
@@ -361,6 +362,7 @@ private:
   BaseSerialInterface *_serial;
   MeshEventListener* _listener;
   bool _ad_hoc_relay_enabled = false;
+  AdHocRelayTimeout _ad_hoc_relay_timeout;
 
   // RAM-only monitor of the last Quick Msg channel send. Group-message
   // payload hash remains invariant as repeaters append path hashes.
