@@ -13,6 +13,7 @@ static constexpr ColorVal UI_GOOD=1, UI_BAD=1, UI_ACCENT=1;
 static constexpr ColorVal UI_GOOD=3, UI_BAD=5, UI_ACCENT=2;
 #endif
 #include "../aprsph/CompanionInput.h"
+#include "../aprsph/FieldSetup.h"
 #if defined(NRF52_PLATFORM)
 // The nRF52 user switch is active-low. ISR only records level and RTC1 counter.
 // The framework sets GPIOTE priority 3; do not call any FreeRTOS APIs here.
@@ -1961,11 +1962,65 @@ public:
 
 class AprsphQuickScreen : public UIScreen {
   UITask* task;
-  enum Menu { ROOT, OUTBOX, DM, GROUP, ACK, SETTINGS, TIME_DATE, TZ_EDIT, SHORTCUTS, DISCARD_DM } menu=ROOT;
+  enum Menu { ROOT, OUTBOX, DM, GROUP, ACK, SETTINGS, TIME_DATE, TZ_EDIT, SHORTCUTS, DISCARD_DM, FIELD, NAME_EDIT, NAME_CHAR, NAME_SAVE, RF_PRESET, POWER, POWER_EDIT, RADIO_SAVE, NAME_MORSE, RF_CUSTOM, RF_FREQ, PROFILE_LIST, PROFILE_ACTION, PROFILE_SAVE, LOCATION, LAT_EDIT, LON_EDIT, LOCATION_SAVE, SHARE_SAVE } menu=ROOT;
   int tzDraft=0;
+  char nameDraft[32]={};
+  unsigned nameGroup=0;
+  bool nameUpper=false, savePower=false, reviewReady=false;
+  int powerDraft=0;
+  AprsphField::RF customRF={"Custom",915075,125.0f,9,5};
+  bool customRadio=false;
+  uint32_t freqStep=1000;
+  uint32_t freqLow=902000,freqHigh=928000;
+  AprsphMorseKey fieldMorse;
+  AprsphMorseWordSpace fieldSpace;
+  const AprsphField::RF& selectedRF() const {return customRadio?customRF:AprsphField::presets[rfDraft];}
+  void loadCustomRF(){profileApply=false;auto p=the_mesh.getNodePrefs();customRF.khz=(uint32_t)(p->freq*1000.0f+0.5f);customRF.bw=p->bw;customRF.sf=p->sf;customRF.cr=p->cr;customRadio=true;freqStep=1000;
+    if(customRF.khz>=863000&&customRF.khz<=870000){freqLow=863000;freqHigh=870000;}else{freqLow=902000;freqHigh=928000;}}
+  void fieldAccept(int ev){unsigned len=strlen(nameDraft);
+    if(ev==AprsphMorseKey::WORD_GAP){fieldSpace.mark(nameDraft,len,31);return;}
+    if(ev==AprsphMorseKey::ERASE){fieldSpace.clear();if(len)nameDraft[len-1]=0;return;}
+    if(ev==AprsphMorseKey::INVALID){task->showAlert("Unknown Morse",1000);return;}
+    if(ev<32||ev>126)return;
+    if(ev==' '){fieldSpace.clear();if(len&&nameDraft[len-1]==' ')return;}
+    else if(fieldSpace.take((char)ev,len,31)&&len<30){nameDraft[len++]=' ';nameDraft[len]=0;}
+    if(len>=31){task->showAlert("Name full",1000);return;}
+    char ch=(char)ev;if(nameUpper&&ch>='a'&&ch<='z')ch-=32;
+    nameDraft[len]=ch;nameDraft[len+1]=0;
+  }
+  unsigned profileSlot=0;
+  bool profileRename=false, profileApply=false;
+  int32_t latDraft=0,lonDraft=0,coordStep=1000000;
+  bool shareDraft=false;
+  bool profileValid(unsigned i)const{const auto& p=the_mesh.getNodePrefs()->ap_field_profiles[i];return AprsphField::validRF(p.khz,p.bw,p.sf,p.cr);}
+  bool saveProfile(){auto& p=the_mesh.getNodePrefs()->ap_field_profiles[profileSlot];auto old=p;
+    if(!AprsphField::validRF(customRF.khz,customRF.bw,customRF.sf,customRF.cr))return false;
+    p.khz=customRF.khz;p.bw=customRF.bw;p.sf=customRF.sf;p.cr=customRF.cr;
+    if(!the_mesh.savePrefsChecked()){p=old;return false;}return true;}
+  bool renameProfile(){auto& p=the_mesh.getNodePrefs()->ap_field_profiles[profileSlot];auto old=p;
+    if(!AprsphField::validName(nameDraft,sizeof(nameDraft)))return false;
+    memcpy(p.name,nameDraft,strlen(nameDraft)+1);
+    if(!the_mesh.savePrefsChecked()){p=old;return false;}return true;}
+  void loadLocation(){auto p=the_mesh.getNodePrefs();latDraft=(int32_t)(p->node_lat*1000000.0+(p->node_lat<0?-0.5:0.5));lonDraft=(int32_t)(p->node_lon*1000000.0+(p->node_lon<0?-0.5:0.5));coordStep=1000000;}
+  unsigned rfDraft=0;
+#if defined(HELTEC_LORA_V4)
+  static constexpr bool fieldV4=true;
+#else
+  static constexpr bool fieldV4=false;
+#endif
+  static const char* nameChars(unsigned n){
+    static const char* const groups[]={"abc","def","ghi","jkl","mno","pqrs","tuv","wxyz","0123456789-_/.'"};
+    return groups[n<9?n:0];
+  }
+  void fieldBack(Menu m){menu=m;row=0;reviewReady=false;}
   unsigned row=0;
   unsigned items() const {
-    switch(menu){case ROOT:return 6;case OUTBOX:return 8;case DISCARD_DM:return 2;case SETTINGS:
+    switch(menu){case ROOT:return 7;case FIELD:return 6;case PROFILE_LIST:return 4;case PROFILE_ACTION:return 4;case PROFILE_SAVE:case LOCATION_SAVE:case SHARE_SAVE:return 2;case LOCATION:return 5;case LAT_EDIT:case LON_EDIT:return 5;case NAME_EDIT:return 16;case NAME_MORSE:return 1;case RF_CUSTOM:return 6;case RF_FREQ:return 6;
+      case NAME_CHAR:return strlen(nameChars(nameGroup))+1;
+      case NAME_SAVE:case RADIO_SAVE:return 2;
+      case RF_PRESET:return AprsphField::presetCount+2;
+      case POWER:return 5;case POWER_EDIT:return 1;
+      case OUTBOX:return 8;case DISCARD_DM:return 2;case SETTINGS:
 #ifdef APRSPH_OLED_UI
       return 8;
 #else
@@ -1975,13 +2030,41 @@ class AprsphQuickScreen : public UIScreen {
       case DM:return the_mesh.outboxCount()+1;case GROUP:return the_mesh.groupOutboxCount()+1;case ACK:return the_mesh.outboxHistoryCount()+1;}
     return 1;
   }
-  void back(){if(menu==ROOT)task->gotoHomeScreen();else{menu=menu==TZ_EDIT?TIME_DATE:(menu==TIME_DATE||menu==SHORTCUTS)?SETTINGS:(menu==DM||menu==GROUP||menu==ACK||menu==DISCARD_DM)?OUTBOX:ROOT;row=0;}}
+  void back(){
+    if(menu==FIELD){fieldBack(ROOT);return;}
+    if(menu==NAME_EDIT){fieldBack(profileRename?PROFILE_ACTION:FIELD);profileRename=false;return;}
+    if(menu==RF_PRESET||menu==POWER||menu==PROFILE_LIST||menu==LOCATION){fieldBack(FIELD);return;}
+    if(menu==PROFILE_ACTION){fieldBack(PROFILE_LIST);return;}
+    if(menu==PROFILE_SAVE){fieldBack(PROFILE_ACTION);return;}
+    if(menu==LAT_EDIT||menu==LON_EDIT||menu==LOCATION_SAVE||menu==SHARE_SAVE){fieldBack(LOCATION);return;}
+    if(menu==NAME_CHAR||menu==NAME_SAVE||menu==NAME_MORSE){fieldMorse.reset();fieldSpace.clear();fieldBack(NAME_EDIT);return;}
+    if(menu==RF_CUSTOM){fieldBack(RF_PRESET);return;}
+    if(menu==RF_FREQ){fieldBack(RF_CUSTOM);return;}
+    if(menu==POWER_EDIT){fieldBack(POWER);return;}
+    if(menu==RADIO_SAVE){fieldBack(savePower?POWER:(profileApply?PROFILE_ACTION:(customRadio?RF_CUSTOM:RF_PRESET)));return;}
+    if(menu==ROOT)task->gotoHomeScreen();else{menu=menu==TZ_EDIT?TIME_DATE:(menu==TIME_DATE||menu==SHORTCUTS)?SETTINGS:(menu==DM||menu==GROUP||menu==ACK||menu==DISCARD_DM)?OUTBOX:ROOT;row=0;}}
   void label(unsigned i,char* b,size_t n) const {
     if(i==items()-1){snprintf(b,n,"Back");return;}
 #ifdef APRSPH_OLED_UI
     if(menu==SETTINGS && i>=5)++i;
 #endif
-    if(menu==ROOT){switch(i){case 0:snprintf(b,n,"New message");break;case 1:snprintf(b,n,"Inbox / reply");break;case 2:snprintf(b,n,"Outbox (%u)",(unsigned)the_mesh.outboxCount()+the_mesh.groupOutboxCount());break;case 3:snprintf(b,n,"Tools / settings");break;case 4:snprintf(b,n,"Favorites");break;} }
+    if(menu==ROOT){switch(i){case 0:snprintf(b,n,"New message");break;case 1:snprintf(b,n,"Inbox / reply");break;case 2:snprintf(b,n,"Outbox (%u)",(unsigned)the_mesh.outboxCount()+the_mesh.groupOutboxCount());break;case 3:snprintf(b,n,"Tools / settings");break;case 4:snprintf(b,n,"Favorites");break;case 5:snprintf(b,n,"Field Setup");break;} }
+    else if(menu==FIELD){auto p=the_mesh.getNodePrefs();if(i==0)snprintf(b,n,"Name: %s",p->node_name);else if(i==1)snprintf(b,n,"RF %.3f MHz",p->freq);else if(i==2)snprintf(b,n,"TX: %d dBm%s",p->tx_power_dbm,fieldV4?" chip":"");else if(i==3)snprintf(b,n,"Saved RF profiles");else if(i==4)snprintf(b,n,"Location");}
+    else if(menu==PROFILE_LIST){const auto& p=the_mesh.getNodePrefs()->ap_field_profiles[i];if(p.name[0])snprintf(b,n,"%.20s%s",p.name,profileValid(i)?"":" (empty)");else snprintf(b,n,"Profile %u%s",i+1,profileValid(i)?"":" (empty)");}
+    else if(menu==PROFILE_ACTION){const char* l[]={"Review / apply","Save current RF","Rename profile"};snprintf(b,n,"%s",l[i]);}
+    else if(menu==PROFILE_SAVE)snprintf(b,n,"Overwrite / save");
+    else if(menu==LOCATION){if(i==0)snprintf(b,n,"Lat %.6f",latDraft/1000000.0);else if(i==1)snprintf(b,n,"Lon %.6f",lonDraft/1000000.0);else if(i==2)snprintf(b,n,"Review / save");else if(i==3)snprintf(b,n,"Advert loc: %s",the_mesh.getNodePrefs()->advert_loc_policy==ADVERT_LOC_SHARE?"ON":"OFF");}
+    else if(menu==LAT_EDIT||menu==LON_EDIT){if(i==0)snprintf(b,n,"+%.6f",coordStep/1000000.0);else if(i==1)snprintf(b,n,"-%.6f",coordStep/1000000.0);else if(i==2)snprintf(b,n,"Step %.6f",coordStep/1000000.0);else if(i==3)snprintf(b,n,"Done");}
+    else if(menu==LOCATION_SAVE)snprintf(b,n,"Save (share OFF)");
+    else if(menu==SHARE_SAVE)snprintf(b,n,"Confirm %s",shareDraft?"share":"hide");
+    else if(menu==NAME_EDIT){if(i==0)snprintf(b,n,"Morse input");else if(i<=9)snprintf(b,n,"%s",nameChars(i-1));else {const char* labels[]={"Space","Delete last","Clear all","Toggle case","Review / save"};snprintf(b,n,"%s",labels[i-10]);}}
+    else if(menu==NAME_CHAR){char ch=nameChars(nameGroup)[i];if(nameUpper&&ch>='a'&&ch<='z')ch-=32;snprintf(b,n,"%c",ch);}
+    else if(menu==NAME_SAVE){snprintf(b,n,"Save name");}
+    else if(menu==RF_PRESET){snprintf(b,n,"%s",i<AprsphField::presetCount?AprsphField::presets[i].label:"Custom RF");}
+    else if(menu==RF_CUSTOM){switch(i){case 0:snprintf(b,n,"Freq %lu.%03lu",(unsigned long)(customRF.khz/1000),(unsigned long)(customRF.khz%1000));break;case 1:snprintf(b,n,"BW %g kHz",customRF.bw);break;case 2:snprintf(b,n,"SF %u",(unsigned)customRF.sf);break;case 3:snprintf(b,n,"CR %u",(unsigned)customRF.cr);break;case 4:snprintf(b,n,"Review / apply");break;}}
+    else if(menu==RF_FREQ){switch(i){case 0:snprintf(b,n,"+%lu kHz",(unsigned long)freqStep);break;case 1:snprintf(b,n,"-%lu kHz",(unsigned long)freqStep);break;case 2:snprintf(b,n,"Step %lu kHz",(unsigned long)freqStep);break;case 3:snprintf(b,n,"Use current RF");break;case 4:snprintf(b,n,"Done");break;}}
+    else if(menu==POWER){if(i<3){const char* l[]={"Low","Mid","High"};snprintf(b,n,"%s %d dBm",l[i],AprsphField::powerPreset(fieldV4,MAX_LORA_TX_POWER,i));}else snprintf(b,n,"Custom power");}
+    else if(menu==RADIO_SAVE){snprintf(b,n,"Apply + reboot");}
     else if(menu==OUTBOX){switch(i){case 0:snprintf(b,n,"DM queue (%u)",(unsigned)the_mesh.outboxCount());break;case 1:snprintf(b,n,"Group queue (%u)",the_mesh.groupOutboxCount());break;case 2:snprintf(b,n,"ACK history");break;case 3:snprintf(b,n,the_mesh.outboxRecovered()?"Resume saved DMs":the_mesh.outboxPaused()?"Resume Outbox":"Pause Outbox");break;case 4:snprintf(b,n,"Retry all DMs");break;case 5:snprintf(b,n,"DM storage: RAM");break;case 6:snprintf(b,n,"Discard all DMs");break;}}
     else if(menu==SETTINGS){switch(i){case 0:snprintf(b,n,"Relay: %s",the_mesh.isAdHocRelayEnabled()?"ON":"OFF");break;case 1:snprintf(b,n,"Group retry: %s",the_mesh.groupOutboxEnabled()?"ON":"OFF");break;case 2:snprintf(b,n,"Confirm: %s",the_mesh.groupOutboxAny()?"ANY":"RPT");break;case 3:snprintf(b,n,"Link check");break;case 4:snprintf(b,n,"Advertise");break;case 5:snprintf(b,n,"View: %s",task->aprsphPortrait()?"Portrait":"Landscape");break;case 6:snprintf(b,n,"Time & Date");break;case 7:snprintf(b,n,"Tap shortcuts");break;}}
     else if(menu==TIME_DATE){switch(i){case 0:snprintf(b,n,"Clock: %s",task->aprsphClock()?"ON":"OFF");break;case 1:snprintf(b,n,"Format: %s",task->aprsphClock12h()?"12h":"24h");break;case 2:snprintf(b,n,"Philippines +8");break;case 3:snprintf(b,n,"UTC +0");break;case 4:{char tz[16];aprsphTzLabel(aprsphTzQuarter(task->aprsphTimezone()),tz,sizeof(tz));snprintf(b,n,"Set %s",tz);break;}}}
@@ -1997,26 +2080,62 @@ class AprsphQuickScreen : public UIScreen {
   }
 public:
   explicit AprsphQuickScreen(UITask* t):task(t){}
+  bool isMorse()const{return menu==NAME_MORSE;}
+  void recoverMorseInput(){fieldMorse.reset();fieldSpace.clear();}
+  bool deferMorseFrame()const{return isMorse()&&fieldMorse.deferFrame();}
+  int pollMorse(bool pressed,uint32_t now,bool screenOn){
+    int ev=fieldMorse.poll(pressed,now,screenOn);
+    if(ev==AprsphMorseKey::CONTROL){fieldAccept(fieldMorse.commit());fieldSpace.clear();fieldMorse.reset();fieldBack(NAME_EDIT);row=0;}
+    else if(ev!=AprsphMorseKey::DOWN)fieldAccept(ev);
+    return ev;
+  }
   void open(){menu=ROOT;row=0;}
   int render(DisplayDriver& d) override {
     d.setTextSize(1);d.setColor(UIColor::primary_txt);
-    static const char* const titles[]={"Quick Actions","Outbox","DM queue","Group queue","ACK history","Tools / settings","Time & Date","Timezone","Taps 5 / 6","Discard DMs?"};
+    static const char* const titles[]={"Quick Actions","Outbox","DM queue","Group queue","ACK history","Tools / settings","Time & Date","Timezone","Taps 5 / 6","Discard DMs?","Field Setup","Edit name","Choose char","Review name","RF preset","TX power","Custom TX","Confirm RF/TX","Morse name","Custom RF","Frequency","Saved profiles","Profile actions","Save profile?","Location","Latitude","Longitude","Save location?","Advert location?"};
     d.drawTextCentered(d.width()/2,0,titles[menu]);
     if(menu==TZ_EDIT){char z[16];aprsphTzLabel(tzDraft,z,sizeof(z));d.setColor(UI_ACCENT);d.drawTextCentered(d.width()/2,20,z);d.setColor(UIColor::secondary_txt);d.drawTextCentered(d.width()/2,34,"1:+15m 2:-15m");d.drawTextCentered(d.width()/2,45,"Hold:Save 3:Back");return 500;}
+    if(menu==NAME_MORSE){char b[48];unsigned len=strlen(nameDraft);snprintf(b,sizeof(b),"%s %u/31",nameUpper?"ABC":"abc",len);d.drawTextCentered(d.width()/2,12,b);d.drawTextEllipsized(1,23,d.width()-2,nameDraft+(len>18?len-18:0));snprintf(b,sizeof(b),"CW %s",fieldMorse.visibleCode());d.drawTextEllipsized(1,35,d.width()-2,b);d.drawTextCentered(d.width()/2,47,fieldMorse.releaseForTools()?"Release for menu":fieldMorse.deleting()?"Erasing":"Hold 1.5s: menu");return 150;}
+    if(menu==RF_FREQ){char b[48];snprintf(b,sizeof(b),"%lu.%03lu MHz",(unsigned long)(customRF.khz/1000),(unsigned long)(customRF.khz%1000));d.drawTextCentered(d.width()/2,11,b);unsigned n=items();if(row>=n)row=n-1;unsigned first=row>=3?row-2:0;for(unsigned i=first;i<n&&i<first+3;++i){label(i,b,sizeof(b));aprsphListRow(d,22+(i-first)*11,b,i==row);}aprsphListFooter(d);return 500;}
+    if(menu==LAT_EDIT||menu==LON_EDIT){char b[48];snprintf(b,sizeof(b),"%.6f",(menu==LAT_EDIT?latDraft:lonDraft)/1000000.0);d.drawTextCentered(d.width()/2,11,b);unsigned n=items();if(row>=n)row=n-1;unsigned first=row>=3?row-2:0;for(unsigned i=first;i<n&&i<first+3;++i){label(i,b,sizeof(b));aprsphListRow(d,22+(i-first)*11,b,i==row);}aprsphListFooter(d);return 500;}
+    if(menu==PROFILE_SAVE||menu==LOCATION_SAVE||menu==SHARE_SAVE){char b[48];if(menu==PROFILE_SAVE){snprintf(b,sizeof(b),"Slot %u: %.3f MHz",profileSlot+1,customRF.khz/1000.0);d.drawTextCentered(d.width()/2,10,b);snprintf(b,sizeof(b),"%gk SF%u CR%u",customRF.bw,(unsigned)customRF.sf,(unsigned)customRF.cr);d.drawTextCentered(d.width()/2,21,b);}else if(menu==LOCATION_SAVE){snprintf(b,sizeof(b),"Lat %.6f",latDraft/1000000.0);d.drawTextCentered(d.width()/2,10,b);snprintf(b,sizeof(b),"Lon %.6f",lonDraft/1000000.0);d.drawTextCentered(d.width()/2,21,b);d.drawTextCentered(d.width()/2,31,"GPS must be OFF");}else d.drawTextCentered(d.width()/2,20,shareDraft?"Advertise coordinates":"Hide in adverts");label(row,b,sizeof(b));aprsphListRow(d,42,b,true);aprsphListFooter(d);reviewReady=true;return 500;}
+    if(menu==POWER_EDIT){char b[48];snprintf(b,sizeof(b),"%d dBm%s",powerDraft,fieldV4?" (chip)":"");d.drawTextCentered(d.width()/2,18,b);d.drawTextCentered(d.width()/2,33,"1:+1 2:-1");d.drawTextCentered(d.width()/2,45,"Hold:Review 3:Back");return 500;}
+    if(menu==RADIO_SAVE){char b[48];if(savePower){snprintf(b,sizeof(b),"TX %d dBm%s",powerDraft,fieldV4?" chip":"");}else {const auto &r=selectedRF();snprintf(b,sizeof(b),"%lu.%03lu MHz",(unsigned long)(r.khz/1000),(unsigned long)(r.khz%1000));}d.drawTextCentered(d.width()/2,10,b);
+      if(savePower)snprintf(b,sizeof(b),"Check local limits");else {const auto &r=selectedRF();snprintf(b,sizeof(b),"%gk SF%u CR%u",r.bw,(unsigned)r.sf,(unsigned)r.cr);}d.drawTextCentered(d.width()/2,20,b);d.drawTextCentered(d.width()/2,30,savePower?"Keep inbox / Outbox":"RAM inbox lost");
+      aprsphListRow(d,41,row==0?(savePower?"Apply power":"Apply + reboot"):"Back / cancel",true);aprsphListFooter(d);reviewReady=true;return 500;}
+    if(menu==NAME_SAVE){unsigned off=0;int y=10;while(nameDraft[off]&&y<=40){char b[32]={};unsigned k=0;while(nameDraft[off+k]&&k<31){b[k]=nameDraft[off+k];b[k+1]=0;if(d.getTextWidth(b)>d.width()-3){b[k]=0;break;}++k;}if(!k)break;d.drawTextEllipsized(0,y,d.width(),b);off+=k;y+=10;}aprsphListRow(d,43,row==0?"Save name":"Back / cancel",true);aprsphListFooter(d);reviewReady=true;return 500;}
     unsigned n=items();if(row>=n)row=n-1;
+    if(menu==NAME_EDIT||menu==NAME_CHAR){char b[40];unsigned len=strlen(nameDraft);snprintf(b,sizeof(b),"%s %u/31 %s",nameUpper?"ABC":"abc",len,nameDraft+(len>12?len-12:0));d.drawTextEllipsized(0,10,d.width(),b);unsigned visible=d.height()>64?7:3;unsigned first=row>=visible?row-visible+1:0;for(unsigned i=first;i<n&&i<first+visible;++i){label(i,b,sizeof(b));aprsphListRow(d,21+(i-first)*(d.height()>64?16:11),b,i==row);}aprsphListFooter(d);return 500;}
     const unsigned visible=d.height()>64?8:4;unsigned first=row<visible-1?0:row-visible+2;if(first+visible>n)first=n>visible?n-visible:0;
     for(unsigned i=first;i<n&&i<first+visible;++i){char b[80]={};label(i,b,sizeof(b));aprsphListRow(d,(d.height()>64?16:10)+(i-first)*(d.height()>64?16:11),b,i==row);}
     aprsphListFooter(d);return 1000;
   }
   bool handleInput(char c) override {
     if(c==KEY_SELECT||c==KEY_CANCEL){back();return true;}
+    if(menu==POWER_EDIT){if(c==KEY_NEXT||c==KEY_RIGHT){if(powerDraft<AprsphField::powerMax(fieldV4,MAX_LORA_TX_POWER))++powerDraft;}else if(c==KEY_PREV||c==KEY_LEFT){if(powerDraft>-9)--powerDraft;}else if(c==KEY_ENTER){savePower=true;fieldBack(RADIO_SAVE);row=1;}return true;}
     if(menu==TZ_EDIT){if(c==KEY_NEXT||c==KEY_RIGHT)tzDraft=aprsphTzMove(tzDraft,1);else if(c==KEY_PREV||c==KEY_LEFT)tzDraft=aprsphTzMove(tzDraft,-1);else if(c==KEY_ENTER){task->setAprsphTimezone(tzDraft);back();}return true;}
     unsigned n=items();if(row>=n)row=n-1;
-    if(c==KEY_NEXT||c==KEY_RIGHT){row=(row+1)%n;return true;}
-    if(c==KEY_PREV||c==KEY_LEFT){row=(row+n-1)%n;return true;}
+    if(c==KEY_NEXT||c==KEY_RIGHT){row=(row+1)%n;reviewReady=false;return true;}
+    if(c==KEY_PREV||c==KEY_LEFT){row=(row+n-1)%n;reviewReady=false;return true;}
     if(c!=KEY_ENTER)return false;
     if(row==n-1){back();return true;}
-    if(menu==ROOT){if(row==0)task->openQuickMsgs();else if(row==1)task->openInbox();else if(row==4)task->openFavorites();else {menu=row==2?OUTBOX:SETTINGS;row=0;}}
+    if(menu==ROOT){if(row==0)task->openQuickMsgs();else if(row==1)task->openInbox();else if(row==4)task->openFavorites();else if(row==5)fieldBack(FIELD);else {menu=row==2?OUTBOX:SETTINGS;row=0;}}
+    else if(menu==FIELD){if(row==0){profileRename=false;strncpy(nameDraft,the_mesh.getNodePrefs()->node_name,sizeof(nameDraft)-1);nameDraft[31]=0;nameUpper=false;fieldBack(NAME_EDIT);}else if(row==1)fieldBack(RF_PRESET);else if(row==2)fieldBack(POWER);else if(row==3)fieldBack(PROFILE_LIST);else if(row==4){loadLocation();fieldBack(LOCATION);}}
+    else if(menu==PROFILE_LIST){profileSlot=row;fieldBack(PROFILE_ACTION);}
+    else if(menu==PROFILE_ACTION){if(row==0){if(!profileValid(profileSlot)){task->showAlert("Empty profile",1500);return true;}const auto& p=the_mesh.getNodePrefs()->ap_field_profiles[profileSlot];loadCustomRF();customRF.khz=p.khz;customRF.bw=p.bw;customRF.sf=p.sf;customRF.cr=p.cr;profileApply=true;savePower=false;fieldBack(RADIO_SAVE);row=1;}else if(row==1){loadCustomRF();fieldBack(PROFILE_SAVE);row=1;}else if(row==2){auto& p=the_mesh.getNodePrefs()->ap_field_profiles[profileSlot];if(p.name[0]){strncpy(nameDraft,p.name,31);nameDraft[31]=0;}else snprintf(nameDraft,sizeof(nameDraft),"Profile %u",profileSlot+1);profileRename=true;nameUpper=false;fieldBack(NAME_EDIT);}}
+    else if(menu==PROFILE_SAVE){if(!reviewReady)return true;reviewReady=false;if(saveProfile()){fieldBack(PROFILE_ACTION);task->showAlert("Profile saved",1500);}else task->showAlert("Profile save failed",1800);}
+    else if(menu==LOCATION){if(row<2){coordStep=1000000;fieldBack(row==0?LAT_EDIT:LON_EDIT);}else if(row==2){fieldBack(LOCATION_SAVE);row=1;}else if(row==3){shareDraft=the_mesh.getNodePrefs()->advert_loc_policy!=ADVERT_LOC_SHARE;fieldBack(SHARE_SAVE);row=1;}}
+    else if(menu==LAT_EDIT||menu==LON_EDIT){if(row<2){int32_t& v=menu==LAT_EDIT?latDraft:lonDraft;int32_t max=menu==LAT_EDIT?90000000:180000000;int32_t x=v+(row==0?coordStep:-coordStep);if(x>=-max&&x<=max)v=x;else task->showAlert("Outside range",1200);}else if(row==2)coordStep=coordStep>1?coordStep/10:1000000;else if(row==3)fieldBack(LOCATION);}
+    else if(menu==LOCATION_SAVE){if(!reviewReady)return true;reviewReady=false;const char* why=the_mesh.fieldSetLocation(latDraft,lonDraft);if(why){task->showAlert(why,2000);row=1;}else{fieldBack(LOCATION);task->showAlert("Location saved",1500);}}
+    else if(menu==SHARE_SAVE){if(!reviewReady)return true;reviewReady=false;const char* why=the_mesh.fieldSetLocationShare(shareDraft);if(why){task->showAlert(why,2000);row=1;}else{fieldBack(LOCATION);task->showAlert("Advert setting saved",1500);}}
+    else if(menu==NAME_EDIT){unsigned len=strlen(nameDraft);if(row==0){fieldMorse.reset();fieldSpace.clear();fieldBack(NAME_MORSE);}else if(row<=9){nameGroup=row-1;fieldBack(NAME_CHAR);}else if(row==10){if(len<31){nameDraft[len]=' ';nameDraft[len+1]=0;}}else if(row==11){if(len)nameDraft[len-1]=0;}else if(row==12){nameDraft[0]=0;}else if(row==13){nameUpper=!nameUpper;}else if(row==14){if(!AprsphField::validName(nameDraft,sizeof(nameDraft))){task->showAlert("Invalid name",1500);}else{fieldBack(NAME_SAVE);row=1;}}}
+    else if(menu==NAME_CHAR){unsigned len=strlen(nameDraft);if(len<31){char ch=nameChars(nameGroup)[row];if(nameUpper&&ch>='a'&&ch<='z')ch-=32;nameDraft[len]=ch;nameDraft[len+1]=0;}else task->showAlert("Name full",1000);fieldBack(NAME_EDIT);row=nameGroup+1;}
+    else if(menu==NAME_SAVE){if(!reviewReady)return true;reviewReady=false;if(profileRename?renameProfile():the_mesh.fieldSetName(nameDraft)){fieldBack(profileRename?PROFILE_ACTION:FIELD);profileRename=false;task->showAlert("Name saved",1500);}else task->showAlert("Name save failed",1800);}
+    else if(menu==RF_PRESET){if(row==AprsphField::presetCount){loadCustomRF();fieldBack(RF_CUSTOM);}else{rfDraft=row;customRadio=false;profileApply=false;savePower=false;fieldBack(RADIO_SAVE);row=1;}}
+    else if(menu==RF_CUSTOM){if(row==0)fieldBack(RF_FREQ);else if(row==1){const float vals[]={62.5f,125.0f,250.0f,500.0f};unsigned i=0;while(i<4&&vals[i]!=customRF.bw)++i;customRF.bw=vals[(i+1)%4];}else if(row==2)customRF.sf=customRF.sf>=7&&customRF.sf<12?customRF.sf+1:7;else if(row==3)customRF.cr=customRF.cr>=5&&customRF.cr<8?customRF.cr+1:5;else if(row==4){savePower=false;fieldBack(RADIO_SAVE);row=1;}}
+    else if(menu==RF_FREQ){if(row==0||row==1){int32_t v=(int32_t)customRF.khz+(row==0?(int32_t)freqStep:-(int32_t)freqStep);if(v>=(int32_t)freqLow&&v<=(int32_t)freqHigh)customRF.khz=(uint32_t)v;else task->showAlert("Outside band",1500);}else if(row==2)freqStep=freqStep==1000?100:freqStep==100?10:freqStep==10?1:1000;else if(row==3)customRF.khz=(uint32_t)(the_mesh.getNodePrefs()->freq*1000.0f+0.5f);else if(row==4)fieldBack(RF_CUSTOM);}
+    else if(menu==POWER){if(row<3){powerDraft=AprsphField::powerPreset(fieldV4,MAX_LORA_TX_POWER,row);savePower=true;fieldBack(RADIO_SAVE);row=1;}else{powerDraft=the_mesh.getNodePrefs()->tx_power_dbm;if(powerDraft>AprsphField::powerMax(fieldV4,MAX_LORA_TX_POWER))powerDraft=AprsphField::powerMax(fieldV4,MAX_LORA_TX_POWER);fieldBack(POWER_EDIT);}}
+    else if(menu==RADIO_SAVE){if(!reviewReady)return true;reviewReady=false;const char* why=savePower?the_mesh.fieldSetPower(powerDraft):the_mesh.fieldSetRadioCustom(selectedRF().khz,selectedRF().bw,selectedRF().sf,selectedRF().cr);if(why){task->showAlert(why,2200);row=1;}else{fieldBack(FIELD);task->showAlert("Power saved",1500);}}
     else if(menu==OUTBOX){if(row<3){menu=row==0?DM:row==1?GROUP:ACK;row=0;}else if(row==3){if(the_mesh.outboxRecovered()){if(!the_mesh.resumeRecoveredOutbox())task->showAlert("Sync clock first",2000);}else the_mesh.outboxPause(!the_mesh.outboxPaused());}else if(row==6){menu=DISCARD_DM;row=1;}else if(row==4){if(the_mesh.outboxRecovered()){task->showAlert("Resume saved DMs first",1800);return true;}unsigned n=the_mesh.outboxRetryAll();char b[40];snprintf(b,sizeof(b),"%u retries scheduled",n);task->showAlert(b,1500);}}
     else if(menu==SETTINGS){
 #ifdef APRSPH_OLED_UI
@@ -2454,7 +2573,10 @@ void UITask::loop() {
   }
 #elif defined(PIN_USER_BTN) && defined(APRSPH_T114_UI)
   auto* qm=static_cast<QuickMessagesScreen*>(quick_messages);
-  if(curr==quick_messages && qm && qm->isMorse()){
+  auto* fq=static_cast<AprsphQuickScreen*>(aprsph_quick);
+  const bool fieldCW=curr==aprsph_quick&&fq&&fq->isMorse();
+  auto cwActive=[&](){return fieldCW?fq->isMorse():(qm&&qm->isMorse());};
+  if(fieldCW||(curr==quick_messages&&qm&&qm->isMorse())){
     aprsphTaps=Alpha4Taps();
     aprsphMorseCaptureStart();
     uint32_t now;bool pressed,overflow;
@@ -2462,31 +2584,31 @@ void UITask::loop() {
     bool forceFrame=false;
     // Drain all due decoder events at each captured timestamp, not at render time.
     auto feed=[&](bool level,uint32_t when)->bool{
-      for(unsigned i=0;i<5&&qm->isMorse();++i){
-        const int ev=qm->pollMorse(level,when,_display&&_display->isOn());
+      for(unsigned i=0;i<5&&cwActive();++i){
+        const int ev=(fieldCW?fq->pollMorse(level,when,_display&&_display->isOn()):qm->pollMorse(level,when,_display&&_display->isOn()));
         if(ev==AprsphMorseKey::DOWN){checkDisplayOn(0);_alert_expiry=0;}
         if(ev||level)_auto_off=millis()+_node_prefs->ui_auto_off_delay*1000;
         if(ev)_next_refresh=0;
         if(ev==AprsphMorseKey::ERASE||ev==AprsphMorseKey::TOOLS_CUE)forceFrame=true;
         if(!ev)break;
       }
-      return qm->isMorse();
+      return cwActive();
     };
     if(overflow){
       // Never decode a partial stream after overflow. Keep already typed text.
-      qm->recoverMorseInput();morseReplay.reset(pressed,now);
+      if(fieldCW)fq->recoverMorseInput();else qm->recoverMorseInput();morseReplay.reset(pressed,now);
       showAlert("Input overrun; retry letter",1800);forceFrame=true;_next_refresh=0;
       feed(pressed,now);
     }else{
       // Arm an idle decoder before the first edge (including a short first dit).
-      for(unsigned i=0;i<count&&qm->isMorse();++i){
+      for(unsigned i=0;i<count&&cwActive();++i){
         if(!morseReplay.edge(morseBatch[i].pressed,morseBatch[i].at,feed))break;
       }
       // Poll physical level too: catches a missing IRQ transition, and advances timers.
-      if(qm->isMorse())morseReplay.edge(pressed,now,feed);
+      if(cwActive())morseReplay.edge(pressed,now,feed);
     }
-    morseDeferFrame=qm->isMorse()&&_display&&_display->isOn()&&!forceFrame&&(pressed||qm->deferMorseFrame());
-    if(!qm->isMorse())aprsphMorseCaptureStop();
+    morseDeferFrame=cwActive()&&_display&&_display->isOn()&&!forceFrame&&(pressed||(fieldCW?fq->deferMorseFrame():qm->deferMorseFrame()));
+    if(!cwActive())aprsphMorseCaptureStop();
   }else{
     aprsphMorseCaptureStop();
   const int gesture=aprsphTaps.poll(user_btn.isPressed(),millis());

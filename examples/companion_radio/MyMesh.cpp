@@ -7,6 +7,10 @@
 #endif
 #include <Mesh.h>
 
+#ifdef APRSPH_T114_UI
+#include <helpers/ui/aprsph/FieldSetup.h>
+#endif
+
 #define CMD_APP_START                 1
 #define CMD_SEND_TXT_MSG              2
 #define CMD_SEND_CHANNEL_TXT_MSG      3
@@ -3085,3 +3089,74 @@ bool MyMesh::advert(bool flood) {
 bool MyMesh::hasPendingWork() const {
   return _mgr->getOutboundTotal() > 0 || dirty_contacts_expiry != 0;
 }
+
+#ifdef APRSPH_T114_UI
+bool MyMesh::fieldSetName(const char* name) {
+  if (!AprsphField::validName(name,sizeof(_prefs.node_name))) return false;
+  char old[sizeof(_prefs.node_name)]; memcpy(old,_prefs.node_name,sizeof(old));
+  memset(_prefs.node_name,0,sizeof(_prefs.node_name));
+  memcpy(_prefs.node_name,name,strlen(name));
+  if (!savePrefsChecked()) { memcpy(_prefs.node_name,old,sizeof(old)); return false; }
+  return true;
+}
+const char* MyMesh::fieldRadioBlocker() {
+  if (outboxCount() || groupOutboxCount()) return "Finish Outbox first";
+  if (_ad_hoc_relay_enabled || _prefs.isRepeatEn()) return "Disable Relay first";
+  if (dirty_contacts_expiry || !localRadioIdle()) return "Radio busy - retry";
+  return nullptr;
+}
+const char* MyMesh::fieldSetRadio(unsigned preset) {
+  if (preset>=AprsphField::presetCount) return "Invalid preset";
+  const auto& r=AprsphField::presets[preset];
+  return fieldSetRadioCustom(r.khz,r.bw,r.sf,r.cr);
+}
+const char* MyMesh::fieldSetRadioCustom(uint32_t khz,float bw,uint8_t sf,uint8_t cr) {
+  if(!AprsphField::validRF(khz,bw,sf,cr))return "Invalid RF settings";
+  const uint32_t oldKHz=(uint32_t)(_prefs.freq*1000.0f+0.5f);
+  if(!AprsphField::sameBand(oldKHz,khz))return "Band mismatch";
+  if (const char* why=fieldRadioBlocker()) return why;
+  const float f=_prefs.freq,b=_prefs.bw; const uint8_t oldSF=_prefs.sf,oldCR=_prefs.cr;
+  _prefs.freq=khz/1000.0f; _prefs.bw=bw; _prefs.sf=sf; _prefs.cr=cr;
+  if (!savePrefsChecked()) { _prefs.freq=f;_prefs.bw=b;_prefs.sf=oldSF;_prefs.cr=oldCR;return "Save failed"; }
+  board.reboot();
+  return "Reboot required";
+}
+const char* MyMesh::fieldSetLocation(int32_t lat,int32_t lon) {
+  if(lat < -90000000 || lat > 90000000 || lon < -180000000 || lon > 180000000)return "Invalid coordinates";
+  if(_prefs.gps_enabled)return "Disable GPS first";
+  const double oldLat=sensors.node_lat,oldLon=sensors.node_lon;
+  const uint8_t oldShare=_prefs.advert_loc_policy;
+  sensors.node_lat=lat/1000000.0;sensors.node_lon=lon/1000000.0;
+  _prefs.advert_loc_policy=ADVERT_LOC_NONE;
+  if(!savePrefsChecked()) {sensors.node_lat=oldLat;sensors.node_lon=oldLon;_prefs.node_lat=oldLat;_prefs.node_lon=oldLon;_prefs.advert_loc_policy=oldShare;return "Save failed";}
+  return nullptr;
+}
+const char* MyMesh::fieldSetLocationShare(bool share) {
+  const uint8_t old=_prefs.advert_loc_policy;
+  _prefs.advert_loc_policy=share?ADVERT_LOC_SHARE:ADVERT_LOC_NONE;
+  if(!savePrefsChecked()){_prefs.advert_loc_policy=old;return "Save failed";}
+  return nullptr;
+}
+const char* MyMesh::fieldSetPower(int dbm) {
+#if defined(HELTEC_LORA_V4)
+  constexpr bool v4=true;
+#else
+  constexpr bool v4=false;
+#endif
+  if (!AprsphField::validPower(v4,MAX_LORA_TX_POWER,dbm)) return "Invalid power";
+  if (!localRadioIdle()) return "Radio busy - retry";
+  const int8_t old=_prefs.tx_power_dbm;
+  if (old==dbm) return nullptr;
+  if (!radio_driver.setLocalTxPowerChecked((int8_t)dbm)) {
+    if (!radio_driver.setLocalTxPowerChecked(old)) return "Radio error - reboot";
+    return "Power change failed";
+  }
+  _prefs.tx_power_dbm=(int8_t)dbm;
+  if (!savePrefsChecked()) {
+    _prefs.tx_power_dbm=old;
+    if (!radio_driver.setLocalTxPowerChecked(old)) return "Save error - reboot";
+    return "Save failed";
+  }
+  return nullptr;
+}
+#endif

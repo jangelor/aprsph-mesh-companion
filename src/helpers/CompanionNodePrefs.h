@@ -77,6 +77,8 @@ public:
   #endif
   uint8_t ui_show_clock = UI_SHOW_CLOCK;
 #ifdef APRSPH_T114_UI
+  struct FieldProfile { uint32_t khz=0; float bw=0; uint8_t sf=0,cr=0; char name[32]={}; };
+  FieldProfile ap_field_profiles[3];
   uint8_t aprsph_portrait = 0;
   uint8_t aprsph_clock_12h = 0;
   uint8_t aprsph_fav_kind[4] = {};
@@ -284,6 +286,21 @@ private:
     void structure() override {
   	def("show_clock", _parent->ui_show_clock);
 #ifdef APRSPH_T114_UI
+    def("fp0_khz", _parent->ap_field_profiles[0].khz);
+    def("fp0_bw", _parent->ap_field_profiles[0].bw);
+    def("fp0_sf", _parent->ap_field_profiles[0].sf);
+    def("fp0_cr", _parent->ap_field_profiles[0].cr);
+    def("fp0_name", _parent->ap_field_profiles[0].name, sizeof(_parent->ap_field_profiles[0].name));
+    def("fp1_khz", _parent->ap_field_profiles[1].khz);
+    def("fp1_bw", _parent->ap_field_profiles[1].bw);
+    def("fp1_sf", _parent->ap_field_profiles[1].sf);
+    def("fp1_cr", _parent->ap_field_profiles[1].cr);
+    def("fp1_name", _parent->ap_field_profiles[1].name, sizeof(_parent->ap_field_profiles[1].name));
+    def("fp2_khz", _parent->ap_field_profiles[2].khz);
+    def("fp2_bw", _parent->ap_field_profiles[2].bw);
+    def("fp2_sf", _parent->ap_field_profiles[2].sf);
+    def("fp2_cr", _parent->ap_field_profiles[2].cr);
+    def("fp2_name", _parent->ap_field_profiles[2].name, sizeof(_parent->ap_field_profiles[2].name));
     def("aprsph_portrait", _parent->aprsph_portrait);
     def("aprsph_clock_12h", _parent->aprsph_clock_12h);
     def("af_kind", (void*)_parent->aprsph_fav_kind, 4);

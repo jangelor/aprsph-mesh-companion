@@ -54,6 +54,13 @@ void RadioLibWrapper::setTxPower(int8_t dbm) {
   _radio->setOutputPower(dbm);
 }
 
+bool RadioLibWrapper::setLocalTxPowerChecked(int8_t dbm) {
+  idle();
+  int16_t result = _radio->setOutputPower(dbm);
+  startRecv();
+  return result == RADIOLIB_ERR_NONE && isInRecvMode();
+}
+
 void RadioLibWrapper::idle() {
   _radio->standby();
   state = STATE_IDLE;   // need another startReceive()

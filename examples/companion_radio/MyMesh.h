@@ -11,7 +11,11 @@
 #endif
 
 #ifndef FIRMWARE_VERSION
+#ifdef APRSPH_T114_UI
+#define FIRMWARE_VERSION "v1.19-APRSPH-a4b"
+#else
 #define FIRMWARE_VERSION "v1.19.0"
+#endif
 #endif
 
 #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
@@ -130,6 +134,15 @@ public:
 
   const char *getNodeName();
   NodePrefs *getNodePrefs();
+#ifdef APRSPH_T114_UI
+  bool fieldSetName(const char* name);
+  const char* fieldSetRadio(unsigned preset); // error or reboot
+  const char* fieldSetRadioCustom(uint32_t khz,float bw,uint8_t sf,uint8_t cr);
+  const char* fieldSetLocation(int32_t lat,int32_t lon);
+  const char* fieldSetLocationShare(bool share);
+  const char* fieldSetPower(int dbm); // error or nullptr on success
+  const char* fieldRadioBlocker();
+#endif
   uint32_t getBLEPin();
   void setBLEPin(uint32_t active_pin);
 

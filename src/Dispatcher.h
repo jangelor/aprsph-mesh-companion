@@ -176,6 +176,8 @@ protected:
 public:
   void begin();
   void loop();
+  // Local configuration must not interrupt an in-flight TX or queued outbound packet.
+  bool localRadioIdle() const { return outbound == nullptr && _mgr->getOutboundTotal() == 0 && !_radio->isReceiving(); }
 
   Packet* obtainNewPacket();
   void releasePacket(Packet* packet);
